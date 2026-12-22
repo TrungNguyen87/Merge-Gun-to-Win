@@ -29,8 +29,8 @@ const FRAME_HALF = 4.75;
 const YELLOW = '#ffc928';
 const PAPER = '#fff6e3';
 
-/** Where everybody stands on the cover, and what they show off. */
-const COVER: Array<{ who: number; x: number; y: number; z: number; yaw: number }> = [
+/** Where everybody stands on the cover. Whoever is off the ground gets a crate to stand on. */
+const COVER_WIDE: Array<{ who: number; x: number; y: number; z: number; yaw: number }> = [
   { who: WHO.ace, x: 0, y: 0, z: 1.9, yaw: 0.08 },
   { who: WHO.sarge, x: -1.14, y: 0, z: 0.6, yaw: -0.2 },
   { who: WHO.raven, x: 1.18, y: 0, z: 0.55, yaw: 0.28 },
@@ -42,7 +42,10 @@ const COVER: Array<{ who: number; x: number; y: number; z: number; yaw: number }
   { who: WHO.vix, x: 2.6, y: 1.35, z: -2.7, yaw: 0.34 },
   { who: WHO.doc, x: 3.5, y: 0, z: -1.9, yaw: 0.36 },
 ];
-const COVER_CRATES = COVER.filter((c) => c.y > 0);
+/** Upright screens have no room for a sixth in the front row, so Doc climbs up between Nova and Byte. */
+const COVER_TALL = COVER_WIDE.map((c) => (c.who === WHO.doc ? { ...c, x: 0.04, y: 1.25, z: -2.15, yaw: 0.06 } : c));
+/** Half the height of the cover camera's view, one step away. */
+const COVER_TAN = Math.tan((20 * Math.PI) / 180);
 
 const HAZARD: Record<HazardFx, { color: string; bits: string[]; word: string }> = {
   bullets: { color: '#ff5a3c', bits: ['#ffe14a', '#ffffff'], word: 'RATATA!' },
@@ -323,7 +326,8 @@ export class Stage3D implements ArenaView {
   private syncHeroes(dt: number, roadStep: number) {
     const { combat, squadTiers, phase } = this.engine;
     const onCover = phase === 'TITLE';
-    const count = onCover ? COVER.length : combat.heroes.length;
+    const cast = this.coverCast;
+    const count = onCover ? cast.length : combat.heroes.length;
     const mood = this.mood;
     if (onCover) this.squadSize = 0;
 
@@ -335,7 +339,7 @@ export class Stage3D implements ArenaView {
         this.melt(i);
         continue;
       }
-      const spot = COVER[i];
+      const spot = cast[i];
       const who = onCover ? spot.who : combat.loadout.squad[i];
       const swapped = !!this.heroes[i] && this.heroes[i].index !== who;
       if (swapped) this.heroes[i].dispose();
@@ -408,8 +412,18 @@ export class Stage3D implements ArenaView {
 
   // ---------------------------------------------------------------- cover
 
+  /** Title beside the art, as in the stylesheet. Otherwise it sits above. */
+  private get coverWide(): boolean {
+    return this.w / this.h >= 1.2;
+  }
+
+  private get coverCast() {
+    return this.coverWide ? COVER_WIDE : COVER_TALL;
+  }
+
   private get coverSpread(): number {
-    return clamp(0.72 + (this.w / this.h) * 0.42, 0.88, 1.16);
+    const aspect = this.w / this.h;
+    return this.coverWide ? clamp(0.78 + aspect * 0.09, 0.9, 0.98) : clamp(0.66 + aspect * 0.42, 0.84, 1);
   }
 
   private syncCover(dt: number) {
@@ -428,17 +442,22 @@ export class Stage3D implements ArenaView {
       this.coverBoss = { key, biome, rig: this.pool.take(key, () => bossModel(biome)) };
     }
     const sway = Math.sin(this.time * 0.35);
+    // Short bosses stand on something behind the crates, so that their face clears the squad.
+    const body = BOSS_BODY[biome.headgear];
+    const lift = Math.max(0, (this.coverWide ? 6 : 6.3) - body.height * body.scale);
     poseBoss(
       this.coverBoss.rig,
       biome.headgear,
-      { x: sway * 0.35, y: 0, z: -7.4, yaw: sway * 0.1, stride: 0, speed: 0, move: 'windup', k: 0.42 + 0.12 * Math.sin(this.time * 0.9), flash: 0, squash: 0, rage: false, frozen: false, vanish: 0 },
+      { x: sway * 0.35, y: lift, z: -7.4, yaw: sway * 0.1, stride: 0, speed: 0, move: 'windup', k: 0.42 + 0.12 * Math.sin(this.time * 0.9), flash: 0, squash: 0, rage: false, frozen: false, vanish: 0 },
       this.time,
       dt
     );
     this.coverBoss.rig.look.uTintAmt.value = 0;
-    while (this.coverCrates.length < COVER_CRATES.length) this.coverCrates.push(this.gear.take('crate-gun', () => crateModel('gun')));
+    const raised = this.coverCast.filter((c) => c.y > 0);
+    while (this.coverCrates.length < raised.length) this.coverCrates.push(this.gear.take('crate-gun', () => crateModel('gun')));
+    for (const rig of this.coverCrates.splice(raised.length)) this.gear.give('crate-gun', rig);
     this.coverCrates.forEach((rig, i) => {
-      const spot = COVER_CRATES[i];
+      const spot = raised[i];
       rig.root.position.set(spot.x * this.coverSpread, 0, spot.z);
       rig.root.rotation.y = i % 2 ? -0.25 : 0.3;
       rig.root.scale.setScalar(spot.y * 1.17);
@@ -1197,14 +1216,24 @@ export class Stage3D implements ArenaView {
     }
 
     // The cover: low and heroic. On wide screens the art steps aside for the title.
-    const aside = clamp((aspect - 1.05) * 0.9, 0, 0.18);
+    const wide = this.coverWide;
+    const aside = wide ? 0.18 : 0;
     this.cover += ((phase === 'TITLE' ? 1 : 0) - this.cover) * (phase === 'TITLE' ? 1 : damp(30, dt));
     if (this.cover > 0.01) {
       const sway = calm.matches ? 0 : Math.sin(this.time * 0.3) * 0.35;
-      const half = 2.75 * this.coverSpread;
-      const far = clamp(half / (Math.tan((20 * Math.PI) / 180) * aspect * (1 - aside * 2)), 6.6, 12.5);
-      vA.set(sway, 1.45, far + 1.2);
-      vB.set(sway * 0.3, lerp(1.95, 1.55, clamp(aspect - 0.6, 0, 1)), 0);
+      const s = this.coverSpread;
+      // Near enough to fill the page, far enough that nobody is cut off.
+      let far = wide ? (5.75 * s + 2.1) / (1.12 * COVER_TAN * aspect) - 1.3 : (2.25 * s + 0.6) / (COVER_TAN * aspect) - 0.7;
+      let feet = lerp(0.8, 0.88, clamp((aspect - 1.3) / 0.45, 0, 1));
+      if (!wide) {
+        // Between the title and the buttons.
+        const title = 22 + 0.72 * Math.min(460, 0.42 * this.h, this.w - 36);
+        feet = 1 - 200 / this.h;
+        far = Math.max(far, 4.4 / (Math.max(0.2, feet - title / this.h) * 2 * COVER_TAN));
+      }
+      far = clamp(far, 7.8, 14.4);
+      vA.set(sway, 1.45, far);
+      vB.set(sway * 0.3, 1.45 + far * ((feet - 0.5) * 2 * COVER_TAN - 1.45 / (far - 1.9)), 0);
       shot.pos.lerp(vA, this.cover);
       shot.look.lerp(vB, this.cover);
       shot.fov = lerp(shot.fov, 40, this.cover);

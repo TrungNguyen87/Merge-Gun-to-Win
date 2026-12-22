@@ -1,7 +1,7 @@
 /**
  * The serious half of the squad. None of them smiles, and all are readable from behind:
  *   SARGE  maroon beret + radio pack       RAVEN  waist-long ponytail + crossed blades
- *   DOC    white coat with a red cross     WYATT  wide hat + long duster coat
+ *   DOC    white coat with a teal cross    WYATT  wide hat + long duster coat
  *   KANE   half steel, two exhaust stacks
  */
 import { Build, Vec3, darken, lighten } from './kit';
@@ -108,17 +108,18 @@ const RAVEN = (b: Build) => {
 const DOC = (b: Build) => {
   const skin = '#8f5a3a';
   const coat = '#f6f3ec';
-  const red = '#e8362c';
+  // Not red: a red cross on white, or the reverse, is a protected emblem.
+  const teal = '#0fa5b8';
   const hair = '#cfd4df';
-  humanoid(b, { skin, top: coat, top2: red, pants: '#3f5f80', boots: '#2f2a44', glove: '#7fd3ea', sleeve: coat, wide: 1 });
+  humanoid(b, { skin, top: coat, top2: teal, pants: '#3f5f80', boots: '#2f2a44', glove: '#7fd3ea', sleeve: coat, wide: 1 });
   coatTails(b, coat, 0.58);
   // field kit on the hip
-  b.box([0.2, 0.28, 0.34], red, [-0.37, -0.08, 0.02], { round: 0.05 });
+  b.box([0.2, 0.28, 0.34], teal, [-0.37, -0.08, 0.02], { round: 0.05 });
   b.box([0.03, 0.17, 0.06], '#ffffff', [-0.475, -0.08, 0.02], { round: 0.01 }).box([0.03, 0.06, 0.17], '#ffffff', [-0.475, -0.08, 0.02], { round: 0.01 });
   b.use('torso');
   b.box([0.22, 0.54, 0.05], '#3fb6c9', [0, 0.34, 0.195], { round: 0.02 });
   b.both((s) => b.box([0.13, 0.5, 0.07], darken(coat, 0.1), [s * 0.14, 0.36, 0.2], { r: [0, 0, s * 0.2], round: 0.025 }));
-  b.box([0.4, 0.14, 0.06], red, [0, 0.36, -0.235], { round: 0.03 }).box([0.14, 0.4, 0.06], red, [0, 0.36, -0.235], { round: 0.03 });
+  b.box([0.4, 0.14, 0.06], teal, [0, 0.36, -0.235], { round: 0.03 }).box([0.14, 0.4, 0.06], teal, [0, 0.36, -0.235], { round: 0.03 });
   b.ring(0.2, 0.026, DARK, [0, 0.6, 0.05], { r: [HALF - 0.45, 0, 0], seg: 18 });
   b.horn([[0.12, 0.5, 0.2], [0.16, 0.36, 0.25], [0.13, 0.26, 0.24]], 0.022, 0.022, DARK).ball(0.055, '#cdd8f0', [0.13, 0.23, 0.245], { s: [1, 1, 0.6], g: -1 });
   b.use('head');
@@ -137,7 +138,7 @@ const DOC = (b: Build) => {
   b.dome(0.375, hair, [0, 0.32, -0.025], 1.5, { r: [-0.3, 0, 0] });
   b.both((s) => b.box([0.05, 0.2, 0.16], hair, [s * 0.325, 0.27, 0.05], { r: [0.2, 0, 0], round: 0.022 }));
   b.ball(0.18, hair, [0, 0.62, -0.27], { seg: 14 });
-  b.ring(0.13, 0.035, red, [0, 0.55, -0.22], { r: [0.75, 0, 0], seg: 14 });
+  b.ring(0.13, 0.035, teal, [0, 0.55, -0.22], { r: [0.75, 0, 0], seg: 14 });
   b.box([0.5, 0.035, 0.035], '#ffd23c', [0, 0.66, -0.29], { r: [0, 0.2, 0.32], round: 0.012 });
 };
 

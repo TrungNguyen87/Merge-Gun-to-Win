@@ -2,7 +2,9 @@
 import { useEffect, useReducer, useRef } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { STAR } from '../game/data';
 import { ThumbSpec, peekThumb, requestThumb } from '../view/thumbs';
+import { Star } from './icons';
 
 /** Adds CSS custom properties without a cast at every call. */
 export const vars = (v: Record<`--${string}`, string | number>) => v as CSSProperties;
@@ -91,6 +93,20 @@ export function Chip({ icon, children, label, className = '' }: { icon: ReactNod
       {icon}
       <span className="sr-only">{label}: </span>
       {children}
+    </span>
+  );
+}
+
+const STAR_BITS = [STAR.done, STAR.wall, STAR.time];
+
+/** The three stars of a level: beaten, barricade kept, finished in time. */
+export function Stars({ bits, className = '' }: { bits: number; className?: string }) {
+  const count = STAR_BITS.filter((b) => bits & b).length;
+  return (
+    <span className={`stars ${className}`} role="img" aria-label={`${count} of 3 stars`}>
+      {STAR_BITS.map((b) => (
+        <Star key={b} className={bits & b ? 'is-won' : ''} />
+      ))}
     </span>
   );
 }

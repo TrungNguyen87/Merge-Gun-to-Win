@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Music, Volume2, VolumeX } from 'lucide-react';
-import { getBiomeForStage } from '../game/data';
 import type { GameSnapshot } from '../game/types';
+import { LAST_LEVEL, WORLDS } from '../game/worlds';
+import { getLevel } from '../levels/campaign';
 
 interface TitleScreenProps {
   snapshot: GameSnapshot;
@@ -73,8 +74,7 @@ export function TitleScreen({ snapshot, hasSavedRun, leaving, onPlay, onNewRun, 
         {asking ? (
           <div className="sheet flex w-full max-w-sm flex-col gap-3 p-4">
             <p className="text-[15px] font-semibold leading-snug">
-              Start a new run? This erases stage {snapshot.localStage}
-              {snapshot.world === 2 ? ' of World 2' : ''}, your guns, gems and rebirths.
+              Start a new run? This erases level {snapshot.stage}, your stars, guns, gems and rebirths.
             </p>
             <div className="flex gap-2">
               <button type="button" className="btn btn-red h-11 flex-1 text-xl" onClick={onNewRun}>
@@ -89,11 +89,7 @@ export function TitleScreen({ snapshot, hasSavedRun, leaving, onPlay, onNewRun, 
           <>
             <button type="button" className="btn btn-yellow play" onClick={onPlay} disabled={leaving}>
               {hasSavedRun ? 'Continue' : 'Play'}
-              {hasSavedRun && (
-                <small>
-                  {snapshot.world === 2 ? 'World 2, stage' : 'Stage'} {snapshot.localStage}: {getBiomeForStage(snapshot.stage).name}
-                </small>
-              )}
+              <small>{hasSavedRun ? `Level ${snapshot.stage}: ${getLevel(snapshot.stage).name}` : `${LAST_LEVEL.toLocaleString('en')} levels in ${WORLDS.length} worlds`}</small>
             </button>
             <div className="flex items-center gap-2">
               {hasSavedRun && (

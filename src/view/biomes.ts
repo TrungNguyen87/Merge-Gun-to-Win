@@ -1,6 +1,6 @@
 /**
- * The ten sector sets, each with a World 2 re-dress. A set is a painted sky, a ground texture,
- * a road texture and a stretch of scenery that repeats while the squad advances.
+ * The ten sector sets, each with a second set of clothes for the even worlds. A set is a painted sky,
+ * a ground texture, a road texture and a stretch of scenery that repeats while the squad advances.
  */
 import * as THREE from 'three';
 import type { BiomeDef } from '../game/types';
@@ -33,7 +33,7 @@ export const CHUNK = 28;
 export const ROAD_W = 12.8;
 const U = 80;
 
-export type AmbientKind = 'litter' | 'glitter' | 'bubbles' | 'rain' | 'embers' | 'snow' | 'feathers' | 'sand' | 'stars' | 'ash';
+export type AmbientKind = 'litter' | 'glitter' | 'bubbles' | 'rain' | 'embers' | 'snow' | 'feathers' | 'sand' | 'stars' | 'ash' | 'petals' | 'fireflies';
 
 export interface Palette {
   w2: boolean;

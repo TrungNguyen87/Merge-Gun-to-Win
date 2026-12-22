@@ -5,6 +5,7 @@
 import { formatNumber } from '../game/data';
 import type { Curtain } from '../game/engine';
 import type { BiomeDef } from '../game/types';
+import type { World } from '../game/worlds';
 import { INK, backOut, clamp, darken, easeInOut, easeOut, lerp, lighten, mix, rgb } from './kit';
 
 export const LETTER = 'Bangers, Impact, "Arial Black", sans-serif';
@@ -570,7 +571,7 @@ export class Overlay {
   }
 
   /** The page turn: a slanted panel sweeps in with the next sector's title and sweeps out again. */
-  drawCurtain(c: Curtain, biome: BiomeDef, world2: boolean, colors: { base: string; accent: string }) {
+  drawCurtain(c: Curtain, biome: BiomeDef, world: World, colors: { base: string; accent: string }) {
     const { ctx, w, h } = this;
     const slant = h * 0.22;
     const span = w + slant * 2;
@@ -629,7 +630,7 @@ export class Overlay {
       this.text(biome.name.toUpperCase(), 6, big * 0.14, big, INK, big * 0.2);
       this.text(biome.name.toUpperCase(), 0, 0, big, PAPER, big * 0.2);
       ctx.restore();
-      const tag = `${world2 ? 'WORLD 2 · ' : ''}SECTOR ${biome.id}`;
+      const tag = `${world.id > 1 ? `${world.name.toUpperCase()} · ` : ''}SECTOR ${biome.id}`;
       const small = clamp(big * 0.42, 17, 34);
       ctx.font = `${small}px ${LETTER}`;
       const tw = ctx.measureText(tag).width + small * 1.2;

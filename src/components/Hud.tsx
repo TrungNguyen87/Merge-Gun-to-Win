@@ -2,15 +2,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { FastForward, Lock, Pause, Timer } from 'lucide-react';
-import { BOSS_QUOTES, CLASS_CARD, SKILLS } from '../game/combat';
+import { quoteOf } from '../game/boss';
+import { CLASS_CARD, SKILLS } from '../game/combat';
 import type { SkillId } from '../game/combat';
 import { formatNumber, getGunStats } from '../game/data';
 import type { GameEngine } from '../game/engine';
 import type { BiomeDef, GameSnapshot, TipId, UiCard } from '../game/types';
 import { STYLE_HINT, STYLE_LABEL } from '../game/weapons';
 import { HEROES } from '../game/squad';
+import { TWISTS, getLevel } from '../levels/campaign';
+import { BARREL } from '../levels/road';
 import { Airstrike, Barricade, Bolt, Coin, FreezeFrame, Gem, Overdrive, Skull } from './icons';
-import { Burst, Chip, Thumb, vars } from './ui';
+import { Burst, Chip, Stars, Thumb, vars } from './ui';
 
 const SKILL_LOOK = [
   { Icon: Airstrike, color: '#ff8a7c' },
@@ -48,7 +51,7 @@ export function Hud({ snapshot: s, engine, cards, onCardDone, onOpenShop }: HudP
         <StagePlate s={s} />
         <div className="hud-tools">
           <Speed s={s} engine={engine} onOpenShop={onOpenShop} />
-          <button type="button" className={`btn auto ${s.autoAdvance ? 'btn-green' : ''}`} onClick={() => engine.toggleAutoAdvance()} aria-pressed={s.autoAdvance} title="Move on to the next stage by itself (T)">
+          <button type="button" className={`btn auto ${s.autoAdvance ? 'btn-green' : ''}`} onClick={() => engine.toggleAutoAdvance()} aria-pressed={s.autoAdvance} title="Move on to the next level by itself (T)">
             Auto
           </button>
           <button type="button" className="btn size-10" onClick={() => engine.pause()} aria-label="Pause" title="Pause (Esc)">
@@ -62,11 +65,12 @@ export function Hud({ snapshot: s, engine, cards, onCardDone, onOpenShop }: HudP
       <WallBar wall={s.wall} />
       {s.stageBanner && !turning && (
         <div key={s.stageBanner.id} className="banner" data-tone={s.stageBanner.tone} role="status">
+          {s.stageBanner.stars !== undefined && <Stars bits={s.stageBanner.stars} />}
           <strong className="inked">{s.stageBanner.title}</strong>
           <span>{s.stageBanner.subtitle}</span>
         </div>
       )}
-      <BossSplash up={bossUp} cards={cards} onCardDone={onCardDone} />
+      <BossSplash up={bossUp && !turning} cards={cards} onCardDone={onCardDone} />
       <Toast card={toasts[0]} waiting={toasts.length - 1} onDone={onCardDone} />
       {!turning && <Tip s={s} engine={engine} />}
     </div>
@@ -75,24 +79,22 @@ export function Hud({ snapshot: s, engine, cards, onCardDone, onOpenShop }: HudP
 
 // ---------------------------------------------------------------- top row
 
-/** Stage number, waves, and the road to the sector boss. */
+/** Level number, waves, and the road to the sector boss. */
 function StagePlate({ s }: { s: GameSnapshot }) {
-  const step = (s.localStage - 1) % 10;
+  const { step, name, twist } = getLevel(s.stage);
   return (
-    <div className="plate" title={`${s.biome.name}: ${s.stageTitle}`}>
+    <div className="plate" title={`${s.biome.name}: ${name}`}>
       <div className="plate-title">
-        <strong>
-          {s.world === 2 && <small>W2 </small>}
-          Stage {s.localStage}
-        </strong>
+        <strong>Level {s.stage}</strong>
         <span>{s.isBossStage ? 'Boss' : `${Math.max(1, s.wave)}/${s.totalWaves}`}</span>
       </div>
       <div className="track" style={vars({ '--c': s.biome.accentColor })} aria-hidden="true">
         {Array.from({ length: 9 }, (_, i) => (
-          <i key={i} data-done={i < step || undefined} data-now={i === step || undefined} />
+          <i key={i} data-done={i < step - 1 || undefined} data-now={i === step - 1 || undefined} />
         ))}
-        <Skull className={`size-[19px] ${step === 9 ? 'track-boss' : ''}`} />
+        <Skull className={`size-[19px] ${s.isBossStage ? 'track-boss' : ''}`} />
       </div>
+      {twist !== 'none' && <em title={TWISTS[twist].blurb}>{TWISTS[twist].name}</em>}
     </div>
   );
 }
@@ -170,7 +172,7 @@ function Skills({ s, engine }: { s: GameSnapshot; engine: GameEngine }) {
             style={vars({ '--c': color, '--wait': k.unlocked ? Math.min(1, k.cooldown / def.cooldown) : 0, '--on': k.active })}
             onClick={() => engine.useSkill(i as SkillId)}
             aria-disabled={!ready}
-            aria-label={k.unlocked ? `${def.name}. ${def.blurb}${ready ? '' : `. Ready in ${Math.ceil(k.cooldown)} seconds`}` : `${def.name} unlocks at stage ${def.unlock}`}
+            aria-label={k.unlocked ? `${def.name}. ${def.blurb}${ready ? '' : `. Ready in ${Math.ceil(k.cooldown)} seconds`}` : `${def.name} unlocks at level ${def.unlock}`}
             title={`${def.name}: ${def.blurb} (${i + 1})`}
           >
             <Icon className="skill-icon" />
@@ -180,7 +182,7 @@ function Skills({ s, engine }: { s: GameSnapshot; engine: GameEngine }) {
                 <kbd>{i + 1}</kbd>
               </>
             ) : (
-              <small>Stage {def.unlock}</small>
+              <small>Level {def.unlock}</small>
             )}
           </button>
         );
@@ -228,7 +230,7 @@ function BossSplash({ up, cards, onCardDone }: { up: boolean; cards: UiCard[]; o
   return (
     <div className="splash">
       <strong className="inked">{shown.bossName}</strong>
-      <p>{BOSS_QUOTES[shown.headgear]}</p>
+      <p>{quoteOf(shown)}</p>
     </div>
   );
 }
@@ -302,6 +304,7 @@ function currentTip(s: GameSnapshot, engine: GameEngine): { id: TipId; text: str
     if (s.gold >= s.buyCost && !s.gridFull) return { id: 'merge', text: 'Buy a gun: you need two of a kind.' };
     return null;
   }
+  if (todo('barrel') && engine.combat.ground.things.some((t) => t.tile === BARREL && t.near > 0.15)) return { id: 'barrel', text: 'Villains next to a barrel! Tap it.' };
   if (todo('tap')) return s.enemiesRemaining > 0 ? { id: 'tap', text: 'Tap a villain to focus your fire.' } : null;
   if (todo('move') && s.stage > 1) return { id: 'move', text: touch ? 'Drag the road to move your squad.' : 'Drag the road, or press A and D, to move.' };
   if (todo('skill') && s.skills.some((k) => k.unlocked && k.cooldown <= 0)) return { id: 'skill', text: touch ? 'Airstrike is ready. Tap the bomb.' : 'Airstrike is ready. Press 1.' };

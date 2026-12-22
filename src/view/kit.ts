@@ -99,6 +99,26 @@ const VERT_HEAD = /* glsl */ `
   #else
     #define WORLD modelMatrix
   #endif
+  #ifdef POP
+    // Pop-up book: every piece unfolds around its own spot on the ground, and lies down flat again
+    // once the squad has reached it.
+    attribute vec3 aSpot; // x, z, a random number
+    uniform vec2 uPop;    // seconds since the page was opened, 0..1 how far it has been closed again
+    vec3 unfold() {
+      float z = (modelMatrix * vec4(aSpot.x, 0.0, aSpot.y, 1.0)).z;
+      float t = clamp((uPop.x - aSpot.z * 0.14 - max(0.0, -z - 8.0) * 0.013) * 2.7, 0.0, 1.0);
+      float up = 1.0 + 2.7 * pow(t - 1.0, 3.0) + 1.7 * pow(t - 1.0, 2.0);
+      up *= 1.0 - smoothstep(-6.5, -5.1, z);
+      up *= 1.0 - smoothstep(0.0, 0.6, uPop.y * 1.6 - aSpot.z);
+      float wide = 0.45 + 0.55 * min(up, 1.0);
+      vec3 at = vec3(mix(aSpot.x, position.x, wide), position.y * up, mix(aSpot.y, position.z, wide));
+      at.y -= step(up, 0.015) * 4.0;
+      return at;
+    }
+    #define PLACE unfold()
+  #else
+    #define PLACE position
+  #endif
 `;
 
 const FILL_VERT = /* glsl */ `
@@ -109,7 +129,7 @@ const FILL_VERT = /* glsl */ `
   varying float vGlow;
   void main() {
     mat4 m = WORLD;
-    vec4 w = m * vec4(position, 1.0);
+    vec4 w = m * vec4(PLACE, 1.0);
     vW = w.xyz;
     vN = mat3(m) * normal;
     vCol = aCol;
@@ -180,7 +200,7 @@ const INK_VERT = /* glsl */ `
   varying float vDist;
   void main() {
     mat4 m = WORLD;
-    vec4 w = m * vec4(position, 1.0);
+    vec4 w = m * vec4(PLACE, 1.0);
     vec4 clip = projectionMatrix * viewMatrix * w;
     vec3 n = mat3(viewMatrix) * (mat3(m) * aHull);
     vec2 dir = n.xy / max(length(n), 0.0001);
@@ -206,18 +226,23 @@ const INK_FRAG = /* glsl */ `
 const SHADOW_VERT = /* glsl */ `
   ${VERT_HEAD}
   uniform vec3 uSun;
+  varying float vDist;
   void main() {
-    vec4 w = WORLD * vec4(position, 1.0);
+    vec4 w = WORLD * vec4(PLACE, 1.0);
     float y = max(w.y, 0.0);
     w.xz -= uSun.xz * (y / max(uSun.y, 0.2));
     w.y = 0.015;
+    vDist = distance(cameraPosition, w.xyz);
     gl_Position = projectionMatrix * viewMatrix * w;
   }
 `;
 
 const SHADOW_FRAG = /* glsl */ `
   uniform vec3 uShadowCol;
-  void main() { gl_FragColor = vec4(uShadowCol, 1.0); }
+  uniform vec2 uFogRange;
+  varying float vDist;
+  // White leaves the ground as it is.
+  void main() { gl_FragColor = vec4(mix(uShadowCol, vec3(1.0), smoothstep(uFogRange.x, uFogRange.y, vDist)), 1.0); }
 `;
 
 export interface LookUniforms {
@@ -227,31 +252,34 @@ export interface LookUniforms {
   uTintAmt: { value: number };
 }
 
-function fillMaterial(rig: number, own: Record<string, THREE.IUniform>): THREE.ShaderMaterial {
+/** Switches in the vertex shaders: number of bones, or 1 for a page of a pop-up book. */
+type Defines = { RIG?: number; POP?: number };
+
+function fillMaterial(defines: Defines, own: Record<string, THREE.IUniform>): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: FILL_VERT,
     fragmentShader: FILL_FRAG,
     uniforms: { ...light, ...own },
-    defines: rig ? { RIG: rig } : {},
+    defines,
   });
 }
 
-function inkMaterial(rig: number, own: Record<string, THREE.IUniform>, scale: number): THREE.ShaderMaterial {
+function inkMaterial(defines: Defines, own: Record<string, THREE.IUniform>, scale: number): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: INK_VERT,
     fragmentShader: INK_FRAG,
     uniforms: { ...light, ...own, uInkCol: { value: new THREE.Color(INK) }, uInkScale: { value: scale } },
-    defines: rig ? { RIG: rig } : {},
+    defines,
     side: THREE.BackSide,
   });
 }
 
-function shadowMaterial(rig: number, own: Record<string, THREE.IUniform>): THREE.ShaderMaterial {
+function shadowMaterial(defines: Defines, own: Record<string, THREE.IUniform>): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader: SHADOW_VERT,
     fragmentShader: SHADOW_FRAG,
     uniforms: { ...light, ...own },
-    defines: rig ? { RIG: rig } : {},
+    defines,
     // Multiply onto the ground; the stencil stops overlapping limbs from darkening twice.
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
@@ -289,7 +317,7 @@ export interface Model {
   bones: BoneDef[];
 }
 
-interface Opt {
+export interface Opt {
   /** rotation in radians */
   r?: Vec3;
   /** scale */
@@ -553,6 +581,90 @@ export class Build {
   }
 }
 
+/** Copies many small models into one geometry, each with its own spot to unfold from. */
+export class Pages {
+  private list: Array<{ geo: THREE.BufferGeometry; x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number; phase: number }> = [];
+
+  get size(): number {
+    return this.list.length;
+  }
+
+  put(geo: THREE.BufferGeometry, x: number, z: number, phase: number, yaw = 0, sx = 1, sy = sx, sz = sx, y = 0) {
+    this.list.push({ geo, x, y, z, yaw, sx, sy, sz, phase });
+  }
+
+  /** Nearest first, so that whoever has been left behind can be skipped: see `skip`. */
+  done(): THREE.BufferGeometry {
+    let points = 0;
+    let corners = 0;
+    this.list.sort((a, b) => b.z - a.z);
+    for (const p of this.list) {
+      points += p.geo.getAttribute('position').count;
+      corners += p.geo.getIndex()!.count;
+    }
+    const pos = new Float32Array(points * 3);
+    const nor = new Float32Array(points * 3);
+    const hull = new Float32Array(points * 3);
+    const col = new Float32Array(points * 3);
+    const glow = new Float32Array(points);
+    const spot = new Float32Array(points * 3);
+    const idx = new Uint32Array(corners);
+    const starts: Array<[number, number]> = [];
+    let at = 0;
+    let to = 0;
+    for (const p of this.list) {
+      starts.push([p.z, to]);
+      const of = (name: string) => p.geo.getAttribute(name).array as Float32Array;
+      const c = Math.cos(p.yaw);
+      const s = Math.sin(p.yaw);
+      const [srcP, srcN, srcH] = [of('position'), of('normal'), of('aHull')];
+      const n = srcP.length / 3;
+      col.set(of('aCol'), at * 3);
+      glow.set(of('aGlow'), at);
+      for (let i = 0; i < n; i++) {
+        const k = i * 3;
+        const d = (at + i) * 3;
+        const x = srcP[k] * p.sx;
+        const z = srcP[k + 2] * p.sz;
+        pos[d] = p.x + x * c + z * s;
+        pos[d + 1] = p.y + srcP[k + 1] * p.sy;
+        pos[d + 2] = p.z - x * s + z * c;
+        nor[d] = srcN[k] * c + srcN[k + 2] * s;
+        nor[d + 1] = srcN[k + 1];
+        nor[d + 2] = -srcN[k] * s + srcN[k + 2] * c;
+        hull[d] = srcH[k] * c + srcH[k + 2] * s;
+        hull[d + 1] = srcH[k + 1];
+        hull[d + 2] = -srcH[k] * s + srcH[k + 2] * c;
+        spot[d] = p.x;
+        spot[d + 1] = p.z;
+        spot[d + 2] = p.phase;
+      }
+      const src = p.geo.getIndex()!.array;
+      for (let i = 0; i < src.length; i++) idx[to + i] = src[i] + at;
+      at += n;
+      to += src.length;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('aHull', new THREE.BufferAttribute(hull, 3));
+    geo.setAttribute('aCol', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('aGlow', new THREE.BufferAttribute(glow, 1));
+    geo.setAttribute('aSpot', new THREE.BufferAttribute(spot, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.userData.starts = starts;
+    return geo;
+  }
+
+  /** Leaves out all the pieces nearer than `z`. */
+  static skip(geo: THREE.BufferGeometry, z: number) {
+    const starts = geo.userData.starts as Array<[number, number]>;
+    const first = starts.findIndex(([at]) => at < z);
+    const from = first < 0 ? geo.getIndex()!.count : starts[first][1];
+    if (from !== geo.drawRange.start) geo.setDrawRange(from, Infinity);
+  }
+}
+
 export function starOutline(outer: number, inner: number, tips: number, phase = Math.PI / 2): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
   for (let i = 0; i < tips * 2; i++) {
@@ -570,6 +682,8 @@ export const ORDER = { backdrop: -20, ground: -10, shadow: -6, decal: -4 };
 export interface DrawOpts {
   shadow?: boolean;
   ink?: number;
+  /** the geometry is a page of a pop-up book: see `Pages` */
+  pop?: { value: THREE.Vector2 };
 }
 
 /** Animated character: one mesh, many bones. */
@@ -602,12 +716,12 @@ export class Rig {
     while (this.matrices.length < n) this.matrices.push(new THREE.Matrix4());
 
     const own = { uBones: { value: this.matrices }, ...this.look };
-    const fill = new THREE.Mesh(model.geo, fillMaterial(n, own));
-    const ink = new THREE.Mesh(model.geo, inkMaterial(n, own, opts.ink ?? 1));
+    const fill = new THREE.Mesh(model.geo, fillMaterial({ RIG: n }, own));
+    const ink = new THREE.Mesh(model.geo, inkMaterial({ RIG: n }, own, opts.ink ?? 1));
     this.mats.push(fill.material, ink.material);
     this.group.add(fill, ink);
     if (opts.shadow !== false) {
-      const sh = new THREE.Mesh(model.geo, shadowMaterial(n, own));
+      const sh = new THREE.Mesh(model.geo, shadowMaterial({ RIG: n }, own));
       sh.renderOrder = ORDER.shadow;
       this.mats.push(sh.material);
       this.shadowMesh = sh;
@@ -668,17 +782,18 @@ export class Prop {
   private mats: THREE.ShaderMaterial[] = [];
 
   constructor(geo: THREE.BufferGeometry, opts: DrawOpts = {}) {
-    const own = { ...this.look };
-    const fill = new THREE.Mesh(geo, fillMaterial(0, own));
+    const own = opts.pop ? { ...this.look, uPop: opts.pop } : { ...this.look };
+    const defines: Defines = opts.pop ? { POP: 1 } : {};
+    const fill = new THREE.Mesh(geo, fillMaterial(defines, own));
     this.mats.push(fill.material);
     this.group.add(fill);
     if (opts.ink !== 0) {
-      const ink = new THREE.Mesh(geo, inkMaterial(0, own, opts.ink ?? 1));
+      const ink = new THREE.Mesh(geo, inkMaterial(defines, own, opts.ink ?? 1));
       this.mats.push(ink.material);
       this.group.add(ink);
     }
     if (opts.shadow) {
-      const sh = new THREE.Mesh(geo, shadowMaterial(0, own));
+      const sh = new THREE.Mesh(geo, shadowMaterial(defines, own));
       sh.renderOrder = ORDER.shadow;
       this.mats.push(sh.material);
       this.group.add(sh);

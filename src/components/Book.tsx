@@ -1,23 +1,25 @@
-/** The pages next to the fight: upgrades, gun collection, heroes, sector map and shop. */
+/** The pages next to the fight: upgrades, gun collection, heroes, level atlas and shop. */
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Check, Lock } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { CLASSES, CLASS_CARD } from '../game/combat';
-import { BIOMES, MAX_CAMPAIGN_STAGE, WORLD_2_BIOMES, formatNumber, getGunStats, getStageClearRewards } from '../game/data';
+import { formatNumber, getGunStats, getStageClearRewards } from '../game/data';
 import { FIRST_SQUAD, HEROES, RECRUITS, rosterOf } from '../game/squad';
-import type { BiomeDef, GameSnapshot, UpgradeKind, VillainClass } from '../game/types';
+import type { GameSnapshot, UpgradeKind, VillainClass } from '../game/types';
 import { STYLE_HINT, STYLE_LABEL, WEAPONS } from '../game/weapons';
+import { DEBUT } from '../levels/campaign';
+import { Atlas } from './Atlas';
 import { Bag, Coin, Gem, Mask, Overdrive, Pistol, Sectors, Upgrade } from './icons';
 import { Upgrades } from './Upgrades';
 import { Chip, Sheet, Thumb, vars } from './ui';
 
-export type BookTab = 'upgrades' | 'arsenal' | 'heroes' | 'sectors' | 'shop';
+export type BookTab = 'upgrades' | 'arsenal' | 'heroes' | 'levels' | 'shop';
 
 export const TABS: Array<{ id: BookTab; label: string; Icon: typeof Bag }> = [
   { id: 'upgrades', label: 'Upgrades', Icon: Upgrade },
   { id: 'heroes', label: 'Heroes', Icon: Mask },
   { id: 'arsenal', label: 'Arsenal', Icon: Pistol },
-  { id: 'sectors', label: 'Sectors', Icon: Sectors },
+  { id: 'levels', label: 'Levels', Icon: Sectors },
   { id: 'shop', label: 'Shop', Icon: Bag },
 ];
 
@@ -61,13 +63,23 @@ export function Book(props: BookProps) {
           </button>
         ))}
       </nav>
-      <div className="page">
-        {tab === 'upgrades' && <Upgrades snapshot={s} onBuy={props.onBuyUpgrade} className="is-list" />}
-        {tab === 'arsenal' && <Arsenal best={s.highestTierMerged} />}
-        {tab === 'heroes' && <Heroes {...props} />}
-        {tab === 'sectors' && <SectorMap {...props} />}
-        {tab === 'shop' && <Shop {...props} />}
-      </div>
+      {tab === 'levels' ? (
+        <Atlas
+          snapshot={s}
+          onToggleAuto={props.onToggleAuto}
+          onPlay={(level) => {
+            props.onJumpToStage(level);
+            onClose();
+          }}
+        />
+      ) : (
+        <div className="page">
+          {tab === 'upgrades' && <Upgrades snapshot={s} onBuy={props.onBuyUpgrade} className="is-list" />}
+          {tab === 'arsenal' && <Arsenal best={s.highestTierMerged} />}
+          {tab === 'heroes' && <Heroes {...props} />}
+          {tab === 'shop' && <Shop {...props} />}
+        </div>
+      )}
     </Sheet>
   );
 }
@@ -173,7 +185,7 @@ function Heroes({ snapshot: s, onSwapHeroes, onSeeBench }: BookProps) {
               </button>
             </>
           ) : (
-            <p className="mt-1 text-[15px] leading-snug">{at >= 0 ? `Joins when you carry ${at + 1} guns.` : `Joins after the stage ${RECRUITS.find((r) => r.hero === open)?.stage} boss.`}</p>
+            <p className="mt-1 text-[15px] leading-snug">{at >= 0 ? `Joins when you carry ${at + 1} guns.` : `Joins after the boss of level ${RECRUITS.find((r) => r.hero === open)?.stage}.`}</p>
           )}
         </div>
       </div>
@@ -195,81 +207,13 @@ function Heroes({ snapshot: s, onSwapHeroes, onSeeBench }: BookProps) {
               </div>
               <div className="flex flex-col gap-1 p-2">
                 <h4 className="font-comic text-[22px] leading-none tracking-wide">{met ? CLASS_CARD[cls].name : 'Unknown'}</h4>
-                <p className="font-label text-[16px] font-semibold leading-tight">{met ? CLASS_CARD[cls].tip : `Shows up from stage ${CLASSES[cls].from}.`}</p>
+                <p className="font-label text-[16px] font-semibold leading-tight">{met ? CLASS_CARD[cls].tip : `Shows up from level ${DEBUT[cls]}.`}</p>
               </div>
             </li>
           );
         })}
       </ul>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------- sectors
-
-/** Boss names are stored in capitals for the lettering; running text wants them calmer. */
-const title = (name: string) => name.toLowerCase().replace(/(^|[\s-])\w/g, (c) => c.toUpperCase());
-
-function SectorMap({ snapshot: s, onJumpToStage, onClose, onToggleAuto }: BookProps) {
-  const [world, setWorld] = useState<1 | 2>(s.world);
-  const go = (stage: number) => {
-    onJumpToStage(stage);
-    onClose();
-  };
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {([1, 2] as const).map((w) => (
-          <button key={w} type="button" className={`btn h-10 px-4 text-xl ${world === w ? 'btn-yellow' : ''}`} aria-pressed={world === w} onClick={() => setWorld(w)}>
-            {w === 2 && !s.world2Unlocked && <Lock className="size-4" strokeWidth={3} />}
-            World {w}
-          </button>
-        ))}
-        <label className="ml-auto flex items-center gap-2 font-label text-[16px] font-bold">
-          <input type="checkbox" className="check" checked={s.autoAdvance} onChange={onToggleAuto} />
-          Advance by itself
-        </label>
-      </div>
-      {world === 2 && !s.world2Unlocked && <p className="text-[15px]">Clear stage {MAX_CAMPAIGN_STAGE} to open World 2.</p>}
-      <ol className="sectors">
-        {(world === 1 ? BIOMES : WORLD_2_BIOMES).map((b) => (
-          <SectorCard key={b.stageStart} b={b} s={s} onGo={go} />
-        ))}
-      </ol>
-    </div>
-  );
-}
-
-function SectorCard({ b, s, onGo }: { b: BiomeDef; s: GameSnapshot; onGo: (stage: number) => void }) {
-  const open = s.maxStageReached >= b.stageStart;
-  const met = s.maxStageReached >= b.stageEnd;
-  const beaten = s.maxStageReached > b.stageEnd;
-  const here = s.stage >= b.stageStart && s.stage <= b.stageEnd;
-  const offset = b.stageStart > MAX_CAMPAIGN_STAGE ? MAX_CAMPAIGN_STAGE : 0;
-  return (
-    <li className="sector" data-open={open || undefined} data-here={here || undefined} style={vars({ '--c': open ? b.accentColor : '#cbb98f' })}>
-      <div className="sector-art">
-        <Thumb spec={{ kind: 'boss', sector: b.stageStart }} alt={b.bossName} hidden={!met} className="h-full w-full" />
-        {beaten && <span className="stamp">K.O.</span>}
-      </div>
-      <div className="flex min-w-0 flex-1 flex-col justify-between gap-1.5 p-2">
-        <div>
-          <h3 className="truncate font-comic text-[19px] leading-none tracking-wide">{open ? b.name : 'Unknown sector'}</h3>
-          <p className="truncate font-label text-[14px] font-semibold leading-tight">
-            Stages {b.stageStart - offset}–{b.stageEnd - offset}
-            {met && `, ${title(b.bossName)}`}
-          </p>
-        </div>
-        <div className="flex gap-1.5">
-          <button type="button" className="btn btn-yellow h-8 flex-1 text-[17px]" disabled={!open} onClick={() => onGo(b.stageStart)}>
-            {open ? `Stage ${b.stageStart - offset}` : <Lock className="size-4" strokeWidth={3} aria-label="Locked" />}
-          </button>
-          <button type="button" className="btn btn-red h-8 flex-1 text-[17px]" disabled={!met} onClick={() => onGo(b.stageEnd)}>
-            Boss
-          </button>
-        </div>
-      </div>
-    </li>
   );
 }
 

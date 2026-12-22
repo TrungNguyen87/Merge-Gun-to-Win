@@ -1,6 +1,6 @@
 {
   "name": "Merge Gun 100: Villain Hunt",
-  "description": "Fast-paced comic-tactical hybrid merge and idle shooter across 100 stages and 10 villain sectors.",
+  "description": "Fast-paced comic-tactical hybrid merge and idle shooter across 1,000 generated levels in ten worlds.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

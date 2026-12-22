@@ -2,7 +2,9 @@
 import { useEffect, useReducer, useRef } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { X } from 'lucide-react';
+import { STAR } from '../game/data';
 import { ThumbSpec, peekThumb, requestThumb } from '../view/thumbs';
+import { Star } from './icons';
 
 /** Adds CSS custom properties without a cast at every call. */
 export const vars = (v: Record<`--${string}`, string | number>) => v as CSSProperties;
@@ -66,7 +68,7 @@ export function Sheet({
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
-      <div className="sheet flex max-h-full min-h-0 flex-col">
+      <div className="sheet sheet-body">
         <header className="dots flex shrink-0 items-center gap-3 overflow-hidden border-b-[3px] border-ink px-4 py-2" style={{ ...vars({ '--dots': 'rgb(26 20 35 / 0.14)', '--dots-h': '100%' }), background: tone }}>
           <h2 className="font-comic text-[28px] leading-none tracking-wide">{title}</h2>
           <div className="ml-auto flex items-center gap-2">
@@ -91,6 +93,20 @@ export function Chip({ icon, children, label, className = '' }: { icon: ReactNod
       {icon}
       <span className="sr-only">{label}: </span>
       {children}
+    </span>
+  );
+}
+
+const STAR_BITS = [STAR.done, STAR.wall, STAR.time];
+
+/** The three stars of a level: beaten, barricade kept, finished in time. */
+export function Stars({ bits, className = '' }: { bits: number; className?: string }) {
+  const count = STAR_BITS.filter((b) => bits & b).length;
+  return (
+    <span className={`stars ${className}`} role="img" aria-label={`${count} of 3 stars`}>
+      {STAR_BITS.map((b) => (
+        <Star key={b} className={bits & b ? 'is-won' : ''} />
+      ))}
     </span>
   );
 }

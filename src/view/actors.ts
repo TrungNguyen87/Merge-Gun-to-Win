@@ -8,6 +8,8 @@ import { SHAPES, poseVillain, villainModel } from './villains';
 
 /** Rough standing height of a goon in world units, before class scaling. */
 const GOON_HEIGHT = 1.75;
+/** Whoever wears a steel coat without carrying a shield, on levels where everybody is plated. */
+const STEEL = '#a9c4e4';
 
 // ---------------------------------------------------------------- pool
 
@@ -66,7 +68,6 @@ export class FoeActor {
   maxHp = 1;
   seen = true;
   private yaw = 0;
-  private lastX: number;
 
   constructor(private readonly pool: RigPool, readonly foe: Foe, private readonly biome: BiomeDef) {
     const big = foe.kind === 'boss' || foe.kind === 'decoy';
@@ -75,8 +76,7 @@ export class FoeActor {
     if (foe.kind === 'decoy') this.rig.shadow = false;
     const body = BOSS_BODY[biome.headgear];
     const shape = SHAPES[foe.cls];
-    this.height = big ? body.height * body.scale : GOON_HEIGHT * shape.scale * (0.55 + 0.45 * shape.h);
-    this.lastX = foe.x;
+    this.height = big ? body.height * body.scale : GOON_HEIGHT * shape.scale * (0.55 + 0.45 * shape.h) * foe.size;
   }
 
   get big(): boolean {
@@ -86,8 +86,6 @@ export class FoeActor {
   update(dt: number, time: number, frozen: boolean, taunt: boolean, squadX: number) {
     const f = this.foe;
     this.maxHp = f.maxHp;
-    const vx = dt > 0 ? (f.x - this.lastX) / dt : 0;
-    this.lastX = f.x;
     this.x = f.x;
     this.y = f.y;
     this.z = f.z;
@@ -125,7 +123,8 @@ export class FoeActor {
       return;
     }
 
-    const facing = f.cls === 'sniper' && f.pace === 0 ? Math.atan2(f.aim - f.x, -f.z) : clamp(vx * 0.16, -0.7, 0.7);
+    // They look where they are going, and at the squad once they have arrived.
+    const facing = f.cls === 'sniper' && f.pace === 0 ? Math.atan2(f.aim - f.x, -f.z) : f.pace > 0 ? clamp(Math.atan2(f.hx, Math.max(0.05, f.hz)), -1.35, 1.35) : 0;
     this.yaw += (facing - this.yaw) * damp(9, dt);
     const party = taunt ? time * 6.5 + f.seed * 3 : 0;
     poseVillain(
@@ -144,12 +143,16 @@ export class FoeActor {
         frozen,
         spawn: f.spawn,
         shieldUp: f.shield > 0,
-        scale: 1,
+        scale: f.size,
       },
       time,
       f.seed,
       dt
     );
+    if (f.cls !== 'shield' && f.maxShield > 0) {
+      this.rig.look.uTint.value.set(STEEL);
+      this.rig.look.uTintAmt.value = Math.max(this.rig.look.uTintAmt.value, f.shield > 0 ? 0.52 : 0);
+    }
   }
 
   /** Business end of the weapon in world space. */

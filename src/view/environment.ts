@@ -2,8 +2,9 @@
 import * as THREE from 'three';
 import type { BiomeDef } from '../game/types';
 import { AmbientKind, CHUNK, Palette, ROAD_W, SETS } from './biomes';
-import { Build, ORDER, Prop, light, lighten, seeded } from './kit';
-import { makeCanvas, toTexture } from './paint';
+import { Grade } from './grade';
+import { Build, ORDER, Prop, lerp, light, lighten, seeded } from './kit';
+import { halftone, makeCanvas, toTexture } from './paint';
 
 const SKY_W = 2048;
 const SKY_H = 512;
@@ -13,8 +14,11 @@ const SKY_Z = -62;
 const HORIZON = 420;
 const SKY_STRETCH = 1.7;
 /** Fog hides the seam between road and backdrop. */
-export const FOG_NEAR = 34;
-export const FOG_FAR = 76;
+const FOG_NEAR = 34;
+const FOG_FAR = 76;
+/** Levels in thick fog: it closes right behind the farthest villain the squad can shoot at. */
+const MIST_NEAR = 19;
+const MIST_FAR = 33;
 
 const MONO = /* glsl */ `
   vec3 inkwash(vec3 c, float amount) {
@@ -31,10 +35,11 @@ const SKY_VERT = /* glsl */ `
 
 const SKY_FRAG = /* glsl */ `
   uniform sampler2D map;
-  uniform float uMono;
+  uniform vec3 uFog;
+  uniform float uMono, uMist;
   varying vec2 vUv;
   ${MONO}
-  void main() { gl_FragColor = vec4(inkwash(texture2D(map, vUv).rgb, uMono), 1.0); }
+  void main() { gl_FragColor = vec4(mix(inkwash(texture2D(map, vUv).rgb, uMono), uFog, uMist), 1.0); }
 `;
 
 const GROUND_VERT = /* glsl */ `
@@ -138,6 +143,8 @@ const DRIFT: Record<AmbientKind, { vel: [number, number, number]; sway: number; 
   sand: { vel: [6.5, -0.2, 1], sway: 0.5, size: 0.5, shape: 5, count: 80 },
   stars: { vel: [0.1, 0.12, 0.2], sway: 0.3, size: 0.3, shape: 3, count: 80 },
   ash: { vel: [0.4, -0.8, 0.4], sway: 0.9, size: 0.15, shape: 0, count: 80 },
+  petals: { vel: [1.1, -0.8, 0.5], sway: 1.1, size: 0.18, shape: 0, count: 64 },
+  fireflies: { vel: [0.15, 0.08, 0.15], sway: 1.3, size: 0.36, shape: 3, count: 64 },
 };
 
 const GROUND_NEAR = 16;
@@ -146,7 +153,9 @@ const GROUND_LEN = GROUND_NEAR - SKY_Z;
 export class Environment {
   readonly group = new THREE.Group();
   readonly palette: Palette;
+  private readonly grade: Grade;
   private mono = { value: 0 };
+  private mist = { value: 0 };
   private scroll = { value: 0 };
   private roadScroll = { value: 0 };
   private travel = { value: 0 };
@@ -159,15 +168,20 @@ export class Environment {
 
   constructor(readonly def: BiomeDef) {
     const set = SETS[def.headgear];
-    const p = set.palette(def.stageStart > 100);
-    this.palette = p;
+    // Everything is painted in the sector's own colours and then graded for the world it lies in.
+    const grade = new Grade(def.world);
+    this.grade = grade;
+    const p = set.palette(def.alt);
+    this.palette = grade.palette(p);
 
     // sky
     const [skyC, sctx] = makeCanvas(SKY_W, SKY_H);
     sctx.fillStyle = p.fog;
     sctx.fillRect(0, 0, SKY_W, SKY_H);
     set.sky(sctx, SKY_W, HORIZON, p);
-    sctx.fillStyle = p.fog;
+    grade.paint(sctx, SKY_W, SKY_H);
+    if (this.palette.fog !== p.fog) halftone(sctx, 0, HORIZON - 110, SKY_W, 118, this.palette.fog, 13, 'up', 0.72);
+    sctx.fillStyle = this.palette.fog;
     sctx.fillRect(0, HORIZON + 6, SKY_W, SKY_H);
     // Taller than the painting: past the top edge its last row of colour simply carries on.
     const skyH = (SKY_H / SKY_W) * SKY_SPAN;
@@ -177,7 +191,7 @@ export class Environment {
     const skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
-      uniforms: { map: { value: this.keep(toTexture(skyC)) }, uMono: this.mono },
+      uniforms: { map: { value: this.keep(toTexture(skyC)) }, uMono: this.mono, uMist: this.mist, uFog: light.uFog },
       depthTest: false,
       depthWrite: false,
     });
@@ -191,17 +205,22 @@ export class Environment {
     // ground
     const [gc, gctx] = makeCanvas(1024, 1024);
     set.ground(gctx, 1024, p);
+    grade.paint(gctx, 1024, 1024);
     this.plane(gc, 150, p.groundY - 0.04, [150 / CHUNK, GROUND_LEN / CHUNK], this.scroll, ORDER.ground - 1);
     const [rc, rctx] = makeCanvas(1024, 2240);
     set.road(rctx, 1024, 2240, p);
+    grade.paint(rctx, 1024, 2240);
     this.plane(rc, ROAD_W, 0, [1, GROUND_LEN / CHUNK], this.roadScroll, ORDER.ground);
 
     // scenery
     const lit = new Build();
     const plain = new Build();
     set.props(lit, plain, p, seeded(def.stageStart * 7 + 13));
+    grade.roadside(lit, plain, CHUNK, seeded(def.stageStart * 3 + 5));
     const litGeo = lit.done().geo;
     const plainGeo = plain.done().geo;
+    grade.geo(litGeo);
+    grade.geo(plainGeo);
     this.geos.push(litGeo, plainGeo);
     for (let i = 0; i < 3; i++) {
       const holder = new THREE.Group();
@@ -214,7 +233,7 @@ export class Environment {
       this.group.add(holder);
     }
 
-    this.addAmbient(p);
+    this.addAmbient(this.palette);
     this.update(0, 0, 0);
   }
 
@@ -293,8 +312,15 @@ export class Environment {
     light.uFog.value.set(p.fog);
     light.uSunCol.value.set(p.sun);
     light.uShade.value.set(p.shade);
+    this.grade.rim(light.uRim.value);
     light.uShadowCol.value.set(lighten(p.shadow, 0.2));
-    light.uFogRange.value.set(FOG_NEAR, FOG_FAR);
+    this.setMist(0);
+  }
+
+  /** 0 is a clear day, 1 is a level in thick fog. */
+  setMist(k: number) {
+    this.mist.value = k * 0.88;
+    light.uFogRange.value.set(lerp(FOG_NEAR, MIST_NEAR, k), lerp(FOG_FAR, MIST_FAR, k));
   }
 
   /** Drawing-buffer pixels per world unit at distance 1, for particle sizes. */

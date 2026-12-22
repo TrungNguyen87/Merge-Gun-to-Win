@@ -6,11 +6,13 @@ import * as THREE from 'three';
 import { HEROES, WHO } from '../game/squad';
 import { LINE_UP, LOCKED, WALL_Z } from '../game/combat';
 import type { CombatEvent, Crate, Hazard, HazardFx, Lob } from '../game/combat';
-import { formatNumber, getBiomeForStage, getGunStats } from '../game/data';
+import { formatNumber, getGunStats } from '../game/data';
 import type { ArenaView, GameEngine, PickTarget } from '../game/engine';
 import type { BiomeDef } from '../game/types';
+import { WORLDS, getBiomeForStage } from '../game/worlds';
+import { BARREL } from '../levels/road';
 import { FoeActor, RigPool, Wreck } from './actors';
-import { BOSS_BODY, bossModel, poseBoss } from './bosses';
+import { BOSS_BODY, bossModel, forgetBosses, poseBoss } from './bosses';
 import { Effects, FIRE } from './effects';
 import { Environment } from './environment';
 import { D, P } from './fx';
@@ -18,10 +20,12 @@ import { crateModel, iceBlockModel, lobModel, planeModel, rocketModel, starModel
 import { HeroActor, HeroMood } from './heroes';
 import { Rig, Vec3, clamp, damp, easeInOut, easeOut, lerp, light, lighten, mix } from './kit';
 import { Overlay, Project, Spot } from './overlay';
+import { Quarry, Terrain, unfolded } from './terrain';
 import { forgetVillains } from './villains';
 
-const PITCH = (16 * Math.PI) / 180;
-const HOME: Vec3 = [0, 7.2, 11.5];
+/** High enough to see over the first walls of a map, low enough to see the sky. */
+const PITCH = (21 * Math.PI) / 180;
+const HOME: Vec3 = [0, 8.8, 11.8];
 const FOV = 42;
 /** Road half-width that must stay visible next to the squad on narrow screens. */
 const FRAME_HALF = 4.75;
@@ -104,6 +108,14 @@ export class Stage3D implements ArenaView {
   private readonly pool: RigPool;
   private readonly gear: RigPool;
   private env: Environment | null = null;
+  private quarry: Quarry | null = null;
+  private terrain: Terrain | null = null;
+  /** maps the squad has just left, folding flat */
+  private folding: Terrain[] = [];
+  /** which of the ground's maps is on the table, 0 for none */
+  private mapSeen = 0;
+  private things = new Map<number, { rig: Rig; key: string; jolt: number }>();
+  private mist = 0;
 
   private heroes: HeroActor[] = [];
   private squadSize = 0;
@@ -191,7 +203,12 @@ export class Stage3D implements ArenaView {
 
   /** Compiles every shader up front, so the first explosion does not stutter. */
   private warmUp() {
-    const rigs = [this.gear.take('warm', () => crateModel('gold')), this.pool.take('warm-boss', () => bossModel(this.engine.combat.biome))];
+    const { combat } = this.engine;
+    const rigs = [this.gear.take('warm', () => crateModel('gold')), this.pool.take('warm-boss', () => bossModel(combat.biome))];
+    // Shaders are thrown away together with the last thing that uses them, so one map stays behind the scenes.
+    const spare = new Terrain(combat.ground.map, this.quarry!);
+    spare.group.visible = false;
+    this.scene.add(spare.group);
     this.renderer.compile(this.scene, this.camera);
     this.gear.give('crate-gold', rigs[0]);
     this.pool.give(`${this.engine.combat.biome.stageStart}:boss`, rigs[1]);
@@ -267,10 +284,12 @@ export class Stage3D implements ArenaView {
     this.mono += ((combat.frozen ? 1 : 0) - this.mono) * damp(14, dt);
 
     this.fx.begin();
+    this.syncMap(live, roadStep);
     this.syncCover(live);
     this.syncHeroes(live, roadStep);
     for (const e of events) this.on(e);
     this.syncFoes(live);
+    this.syncThings(live);
     this.syncWagon(live);
     this.syncShots(live);
     this.syncLobs(live);
@@ -293,7 +312,10 @@ export class Stage3D implements ArenaView {
     this.dropActors();
     this.env?.dispose();
     this.pool.empty();
+    this.quarry?.dispose();
     forgetVillains(biome.stageStart);
+    forgetBosses(biome.stageStart);
+    this.quarry = new Quarry(biome);
     this.env = new Environment(biome);
     this.scene.add(this.env.group);
     this.env.applyLight();
@@ -310,8 +332,98 @@ export class Stage3D implements ArenaView {
     this.wrecks.length = 0;
     if (this.coverBoss) this.pool.give(this.coverBoss.key, this.coverBoss.rig);
     this.coverBoss = null;
+    for (const t of this.things.values()) this.pool.give(t.key, t.rig);
+    this.things.clear();
+    this.clearMaps();
     this.fx.clear();
     this.overlay.clear();
+  }
+
+  // ---------------------------------------------------------------- the map
+
+  private clearMaps() {
+    this.terrain?.dispose();
+    this.terrain = null;
+    for (const t of this.folding) t.dispose();
+    this.folding.length = 0;
+    this.mapSeen = 0;
+  }
+
+  /** Rolls out the map of a level while the one before folds flat. */
+  private syncMap(dt: number, roadStep: number) {
+    const { combat, phase } = this.engine;
+    const { ground } = combat;
+    if (phase === 'TITLE') {
+      if (this.mapSeen) this.clearMaps();
+    } else if (ground.serial !== this.mapSeen) {
+      if (this.terrain) this.folding.push(this.terrain);
+      this.terrain = new Terrain(ground.map, this.quarry!);
+      this.scene.add(this.terrain.group);
+      this.mapSeen = ground.serial;
+    }
+    this.terrain?.update(dt, ground.z(0), this.mono, combat.status === 'won');
+    this.folding = this.folding.filter((t) => {
+      t.update(dt, t.group.position.z + roadStep, this.mono, true);
+      if (t.closed < 1) return true;
+      t.dispose();
+      return false;
+    });
+    const thick = phase !== 'TITLE' && combat.level.twist === 'fog' ? 1 : 0;
+    this.mist = Math.abs(thick - this.mist) < 0.002 ? thick : this.mist + (thick - this.mist) * damp(1.5, dt);
+    this.env!.setMist(this.mist);
+  }
+
+  /** Crates to shoot to pieces, and barrels nobody should stand next to. */
+  private syncThings(dt: number) {
+    const { ground } = this.engine.combat;
+    const { terrain, quarry, fx } = this;
+    const live = new Set<number>();
+    for (const t of terrain ? ground.things : []) {
+      const z = ground.thingZ(t);
+      const up = unfolded(terrain!.age, z, (t.cell * 0.618) % 1, terrain!.closed);
+      if (up < 0.02) continue;
+      live.add(t.id);
+      const barrel = t.tile === BARREL;
+      let r = this.things.get(t.id);
+      if (!r) {
+        const key = barrel ? 'barrel' : 'breakable';
+        r = { key, rig: this.pool.take(key, () => (barrel ? quarry!.barrel : quarry!.crate)), jolt: 0 };
+        this.things.set(t.id, r);
+      }
+      r.jolt = Math.max(0, r.jolt - dt * 4.5);
+      const lit = t.fuse >= 0;
+      const wobble = Math.sin(this.time * 52 + t.id) * (lit ? 0.7 : r.jolt);
+      const fat = lit ? 1.12 + Math.sin(this.time * 44) * 0.08 : 1;
+      const { root } = r.rig;
+      root.position.set(t.x + wobble * 0.045, 0, z);
+      root.rotation.set(0, barrel ? t.cell * 0.9 : ((t.cell * 7) % 5) * 0.08 - 0.16, wobble * 0.08);
+      root.scale.set(fat * Math.min(1, up * 1.5), fat * up, fat * Math.min(1, up * 1.5));
+      r.rig.look.uFlash.value = lit ? (Math.sin(this.time * 60) > 0 ? 0.75 : 0) : Math.min(1, t.flash);
+      // Red stays red, even while everything else is frozen in black and white.
+      r.rig.look.uMono.value = barrel ? 0 : this.mono;
+      r.rig.sync();
+      if (barrel && (t.near > 0.15 || lit || t.mark > 0)) {
+        const size = 1.05 + Math.sin(this.time * 11) * 0.12;
+        fx.decals.add(D.focus, t.x, z, size, size, '#ff4b3e', 0, 1, 0);
+      } else if (t.mark > 0) fx.decals.add(D.focus, t.x, z, 0.85, 0.85, YELLOW, 0, Math.min(1, t.mark), 0);
+      if (lit && Math.random() < dt * 40) {
+        fx.particles.emit(t.x + 0.1, 1.1, z, { shape: P.spark, colors: ['#ffe14a', '#ff8a2a'], count: 1, size: [0.24, 0.42], life: [0.12, 0.26], speed: [1, 3], up: 2 });
+      }
+    }
+    for (const [id, r] of this.things) {
+      if (live.has(id)) continue;
+      this.pool.give(r.key, r.rig);
+      this.things.delete(id);
+    }
+  }
+
+  /** Where to aim at a villain, a crate or a barrel. */
+  private target(id: number, out: THREE.Vector3): THREE.Vector3 | null {
+    const a = this.foes.get(id);
+    if (a) return out.set(a.x, a.y + a.height * 0.5, a.z + (a.big ? 0.9 : 0.25));
+    const { ground } = this.engine.combat;
+    const t = ground.find(id);
+    return t ? out.set(t.x, 0.6, ground.thingZ(t) + 0.35) : null;
   }
 
   // ---------------------------------------------------------------- squad
@@ -647,15 +759,13 @@ export class Stage3D implements ArenaView {
 
     for (const [hero, b] of this.beams) {
       b.t -= dt;
-      const foe = this.foes.get(b.foe);
       const from = this.heroes[hero]?.muzzle;
-      if (b.t <= 0 || !foe || !from) {
+      if (b.t <= 0 || !from || !this.target(b.foe, vB)) {
         this.beams.delete(hero);
         continue;
       }
       const stats = getGunStats(b.tier);
       const w = 0.12 + b.ramp * 0.13 + Math.sin(this.time * 60) * 0.02;
-      vB.set(foe.x, foe.y + foe.height * 0.5, foe.z + (foe.big ? 0.9 : 0.25));
       lines.add(from, vB, w * 0.75, w, stats.color);
       if (Math.random() < dt * 40) this.fx.impact(vB.x, vB.y, vB.z, stats.color, b.ramp > 0.6);
     }
@@ -843,8 +953,8 @@ export class Stage3D implements ArenaView {
         fx.muzzle(actor.muzzle, stats.color, 1.2);
         const pts = [actor.muzzle.clone()];
         for (const id of e.chain) {
-          const a = this.foes.get(id);
-          if (a) pts.push(new THREE.Vector3(a.x, a.y + a.height * 0.5, a.z + 0.2));
+          const at = this.target(id, new THREE.Vector3());
+          if (at) pts.push(at);
         }
         if (pts.length > 1) fx.bolt(pts, 0.11, stats.color, 0.17, 0.3);
         break;
@@ -905,6 +1015,25 @@ export class Stage3D implements ArenaView {
         if (!a) break;
         fx.particles.emit(a.x, a.height * 0.5, a.z + 0.5, { shape: P.shard, colors: ['#8fe3ff', '#4fc8ff', '#ffffff'], count: 12, size: [0.18, 0.36], life: [0.4, 0.8], speed: [2, 6], up: 3, gravity: 15, bounce: true, turn: 14 });
         this.word(true, a.x, a.height + 0.4, a.z, 'KRAK!', { fill: '#4fc8ff', ink: '#2f5bea', size: 30 });
+        break;
+      }
+      case 'knock': {
+        const r = this.things.get(e.thing);
+        if (r) r.jolt = 1;
+        if (this.sparkBudget <= 0) break;
+        this.sparkBudget -= 1;
+        fx.particles.emit(e.x, 0.6, e.z + 0.35, { shape: P.shard, colors: e.barrel ? ['#f0372e', YELLOW] : this.quarry!.cover.crate, count: 2, size: [0.14, 0.26], life: [0.25, 0.45], speed: [1.5, 3.5], up: 2.4, gravity: 14, turn: 14 });
+        break;
+      }
+      case 'smash': {
+        // The bang of a barrel arrives as an explosion of its own.
+        const bits = e.barrel ? ['#f0372e', '#8f1f24', YELLOW] : this.quarry!.cover.crate;
+        fx.particles.emit(e.x, 0.6, e.z, { shape: P.shard, colors: bits, count: 14, size: [0.2, 0.42], life: [0.5, 0.95], speed: [2, 5.5], up: 4.5, gravity: 16, bounce: true, turn: 14 });
+        if (e.barrel) break;
+        fx.dust(e.x, e.z, 5, 0.42);
+        fx.coins(e.x, 0.7, e.z, 4);
+        if (e.gold) this.overlay.label(`+${formatNumber(e.gold)}`, e.x, 1.2, e.z, YELLOW, 17);
+        this.word(false, e.x, 1.8, e.z, 'CRUNCH!');
         break;
       }
       case 'blast':
@@ -1290,6 +1419,9 @@ export class Stage3D implements ArenaView {
         if (h.frozen) o.tag('TAP!', at(), '#c9f4ff', this.time, 23);
         else if (h.stun > 0) o.dizzy(at(), 17, this.time + i);
       });
+      for (const t of combat.ground.things) {
+        if (t.near > 0.15 && t.fuse < 0 && this.things.has(t.id)) o.tag('TAP!', project(t.x, 1.75, combat.ground.thingZ(t)), YELLOW, this.time, 21);
+      }
       for (const l of combat.lobs) {
         const at = project(l.x, l.y, l.z);
         o.target(at, clamp(at.s * 0.72, 20, 52), PAPER, this.time);
@@ -1309,7 +1441,9 @@ export class Stage3D implements ArenaView {
     o.drawRipples(dt);
     if (curtain) {
       const biome = getBiomeForStage(curtain.stage);
-      o.drawCurtain(curtain, biome, curtain.stage > 100, { base: mix(biome.accentColor, '#2a1a4a', 0.12), accent: YELLOW });
+      const world = WORLDS[biome.world - 1];
+      const base = biome.world < 3 ? biome.accentColor : mix(biome.accentColor, world.color, 0.55);
+      o.drawCurtain(curtain, biome, world, { base: mix(base, '#2a1a4a', 0.12), accent: YELLOW });
     }
   }
 
@@ -1367,6 +1501,18 @@ export class Stage3D implements ArenaView {
         best = { kind: 'foe', id: f.id };
       }
     }
+    // Crates and barrels, if the finger is on one of them. A barrel is a better idea than the villain behind it.
+    const { ground } = combat;
+    for (const t of ground.things) {
+      if (!this.things.has(t.id)) continue;
+      const p = project(t.x, 0.55, ground.thingZ(t));
+      if (!p.s) continue;
+      const d = Math.hypot(Math.max(0, Math.abs(p.x - px) - p.s * 0.4), Math.max(0, Math.abs(p.y - py) - p.s * 0.6)) - (t.tile === BARREL ? 14 : 0);
+      if (d < gap && d < 30) {
+        gap = d;
+        best = { kind: 'thing', id: t.id };
+      }
+    }
     return best;
   }
 
@@ -1389,6 +1535,7 @@ export class Stage3D implements ArenaView {
     this.heroes = [];
     this.pool.empty();
     this.gear.empty();
+    this.quarry?.dispose();
     this.env?.dispose();
     this.fx.dispose();
     this.renderer.dispose();

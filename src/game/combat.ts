@@ -5,17 +5,23 @@
  * the far end, the barricade stands between the two. Everything the view or the sound engine needs
  * to react to is pushed into `events` and drained once per frame.
  */
-import { BOSS_TIMER_SECONDS, ENEMY, getBiomeForStage, getEnemyBaseHp, getEnemyGoldValue, getGunStats, isBossStageNumber } from './data';
+import { MUSTER } from '../levels/generate';
+import { BARREL, CELL, STOP_ROWS } from '../levels/road';
+import { getLevel, getMap } from '../levels/campaign';
+import type { Formation, Level, TwistId } from '../levels/campaign';
+import { attacksOf } from './boss';
+import type { AttackDef } from './boss';
+import { BOSS_TIMER_SECONDS, ENEMY, getEnemyBaseHp, getEnemyGoldValue, getGunStats, isBossStageNumber } from './data';
+import { EDGE, FRONT_Z, Ground } from './ground';
+import type { Thing } from './ground';
 import { FIRST_SQUAD, WHO } from './squad';
 import type { BiomeDef, BossMove, FireStyle, VillainClass } from './types';
+import { getBiomeForStage } from './worlds';
 
 // ---------------------------------------------------------------- layout
 
 export const WALL_Z = -2.3;
 export const MELEE_Z = -3.45;
-/** where the first row of a wave stands when the squad opens fire */
-export const SPAWN_Z = -17;
-const FAR_Z = -46;
 export const RANGE = 24;
 export const SLIDE = 2.5;
 export const SPACING = 1.2;
@@ -30,6 +36,8 @@ const AUTO_SPEED = 3.3;
 const AUTO_REACTION = 0.5;
 const AUTO_AFTER = 2.6;
 const RUN_SPEED = 11;
+/** seconds it takes to move up to the next stretch of road between two waves */
+const MOVE_UP = 0.85;
 
 // ---------------------------------------------------------------- villains
 
@@ -41,21 +49,19 @@ interface ClassDef {
   wall: number;
   every: number;
   mass: number;
-  /** first stage this class shows up in */
-  from: number;
 }
 
 export const CLASSES: Record<VillainClass, ClassDef> = {
-  grunt: { hp: 1, gold: 1, speed: 2.5, wall: 2.4, every: 1.5, mass: 1, from: 1 },
-  runner: { hp: 0.55, gold: 0.6, speed: 4.7, wall: 1.5, every: 0.95, mass: 0.7, from: 3 },
-  brute: { hp: 2.4, gold: 2.6, speed: 1.8, wall: 7, every: 2.1, mass: 4, from: 1 },
-  shield: { hp: 0.9, gold: 1.3, speed: 2.15, wall: 3, every: 1.6, mass: 2.4, from: 6 },
-  captain: { hp: 1.6, gold: 2, speed: 2.2, wall: 3.6, every: 1.8, mass: 1.8, from: 12 },
-  bomber: { hp: 0.75, gold: 1, speed: 2.4, wall: 13, every: 1, mass: 1.2, from: 16 },
-  gunner: { hp: 1.1, gold: 1.35, speed: 2.4, wall: 2, every: 3.6, mass: 1.4, from: 17 },
-  sniper: { hp: 0.8, gold: 1.4, speed: 2.5, wall: 2, every: 5.2, mass: 0.9, from: 23 },
-  flyer: { hp: 0.8, gold: 1.15, speed: 3.1, wall: 1.2, every: 2.7, mass: 0.8, from: 28 },
-  medic: { hp: 1, gold: 1.5, speed: 2.3, wall: 1.5, every: 2.3, mass: 1, from: 34 },
+  grunt: { hp: 1, gold: 1, speed: 2.5, wall: 2.4, every: 1.5, mass: 1 },
+  runner: { hp: 0.55, gold: 0.6, speed: 4.7, wall: 1.5, every: 0.95, mass: 0.7 },
+  brute: { hp: 2.4, gold: 2.6, speed: 1.8, wall: 7, every: 2.1, mass: 4 },
+  shield: { hp: 0.9, gold: 1.3, speed: 2.15, wall: 3, every: 1.6, mass: 2.4 },
+  captain: { hp: 1.6, gold: 2, speed: 2.2, wall: 3.6, every: 1.8, mass: 1.8 },
+  bomber: { hp: 0.75, gold: 1, speed: 2.4, wall: 13, every: 1, mass: 1.2 },
+  gunner: { hp: 1.1, gold: 1.35, speed: 2.4, wall: 2, every: 3.6, mass: 1.4 },
+  sniper: { hp: 0.8, gold: 1.4, speed: 2.5, wall: 2, every: 5.2, mass: 0.9 },
+  flyer: { hp: 0.8, gold: 1.15, speed: 3.1, wall: 1.2, every: 2.7, mass: 0.8 },
+  medic: { hp: 1, gold: 1.5, speed: 2.3, wall: 1.5, every: 2.3, mass: 1 },
 };
 
 /** They hang back and leave the barricade to the others. */
@@ -69,6 +75,8 @@ export const LOCKED = 0.95;
 
 /** Portion of a shield bearer's health that sits in the shield. */
 const SHIELD_PART = 0.55;
+/** What a crate can take, compared to an ordinary goon. */
+const CRATE_HP = 0.22;
 
 export const CLASS_CARD: Record<VillainClass, { name: string; tip: string }> = {
   grunt: { name: 'Goon', tip: 'Marches in, hits the barricade. Classic.' },
@@ -105,6 +113,12 @@ export interface Foe {
   stride: number;
   shove: number;
   mass: number;
+  /** 1 is ordinary; some levels send giants, others a swarm of small fry */
+  size: number;
+  /** which side of the road it prefers, and where it is heading */
+  lean: number;
+  hx: number;
+  hz: number;
   spawn: number;
   flash: number;
   squash: number;
@@ -138,6 +152,7 @@ export interface Boss extends Foe {
   turn: number;
   /** alternates so the same side is not hit all the time */
   side: number;
+  readonly attacks: AttackDef[];
 }
 
 // ---------------------------------------------------------------- everything else on the road
@@ -232,6 +247,16 @@ export interface Hero {
   aim: number;
   ramp: number;
   firing: number;
+  /** barrel this hero is about to set off, or 0 */
+  keg: number;
+}
+
+/** Whatever can be shot at: a villain, a crate or a barrel. */
+interface Target {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
 }
 
 export type SkillId = 0 | 1 | 2;
@@ -267,6 +292,8 @@ export type CombatEvent =
   | { t: 'hit'; foe: number; amount: number; crit: boolean; shield: boolean; tap: boolean; lined: boolean; boss: boolean }
   | { t: 'kill'; foe: number; kind: FoeKind; cls: VillainClass; x: number; y: number; z: number; gold: number; combo: number }
   | { t: 'shieldBreak'; foe: number }
+  | { t: 'knock'; thing: number; x: number; z: number; barrel: boolean }
+  | { t: 'smash'; thing: number; cell: number; x: number; z: number; barrel: boolean; gold: number }
   | { t: 'blast'; fx: BlastFx; x: number; z: number; r: number; tier: number }
   | { t: 'heal'; foe: number; amount: number }
   | { t: 'charge'; foe: number; ids: number[] }
@@ -299,73 +326,55 @@ export type CombatEvent =
   | { t: 'stageClear' }
   | { t: 'fail'; boss: boolean };
 
-// ---------------------------------------------------------------- stage themes
-
-interface Theme {
-  title: string;
-  mix: VillainClass[];
-}
-
-/** Nine flavours per sector, in two sets that take turns; classes that are not unlocked yet fall back to goons. */
-const THEMES: [Theme[], Theme[]] = [
-  [
-    { title: 'Welcoming Committee', mix: ['grunt', 'grunt', 'runner', 'grunt'] },
-    { title: 'Chain of Command', mix: ['grunt', 'captain', 'grunt', 'runner'] },
-    { title: 'Rush Hour', mix: ['runner', 'runner', 'grunt', 'runner'] },
-    { title: 'Shield Wall', mix: ['shield', 'grunt', 'shield', 'medic'] },
-    { title: 'Heavy Traffic', mix: ['brute', 'runner', 'medic', 'grunt'] },
-    { title: 'Short Fuses', mix: ['bomber', 'grunt', 'grunt', 'bomber', 'runner'] },
-    { title: 'Shooting Gallery', mix: ['shield', 'gunner', 'grunt', 'gunner'] },
-    { title: 'Air Raid', mix: ['flyer', 'runner', 'flyer', 'grunt'] },
-    { title: 'Everybody Now', mix: ['captain', 'shield', 'bomber', 'gunner', 'runner', 'medic', 'flyer'] },
-  ],
-  [
-    { title: 'Stone Faces', mix: ['grunt', 'shield', 'grunt', 'captain'] },
-    { title: 'Big Boned', mix: ['grunt', 'brute', 'grunt'] },
-    { title: 'Sniper Alley', mix: ['sniper', 'grunt', 'runner', 'grunt', 'sniper'] },
-    { title: 'Dead Serious', mix: ['captain', 'shield', 'grunt', 'medic', 'shield'] },
-    { title: 'Bad Company', mix: ['bomber', 'runner', 'sniper', 'grunt'] },
-    { title: 'Mortar Monday', mix: ['gunner', 'grunt', 'shield', 'gunner'] },
-    { title: 'Cavalry Charge', mix: ['captain', 'runner', 'runner', 'brute'] },
-    { title: 'Air Raid', mix: ['flyer', 'runner', 'flyer', 'grunt'] },
-    { title: 'Everybody Now', mix: ['captain', 'sniper', 'shield', 'flyer', 'bomber', 'gunner', 'medic'] },
-  ],
-];
-
-const FIRST_SECTOR: Theme[] = [
-  { title: 'Welcoming Committee', mix: ['grunt'] },
-  { title: 'Big Boned', mix: ['grunt', 'grunt', 'brute'] },
-  { title: 'Rush Hour', mix: ['runner', 'runner', 'grunt'] },
-  { title: 'Traffic Jam', mix: ['grunt', 'runner', 'grunt'] },
-  { title: 'Heavy Traffic', mix: ['brute', 'grunt', 'runner'] },
-  { title: 'Shield Wall', mix: ['shield', 'grunt', 'shield'] },
-  { title: 'Hide and Sneak', mix: ['shield', 'runner', 'runner'] },
-  { title: 'Brute Force', mix: ['brute', 'grunt', 'runner', 'grunt'] },
-  { title: 'Everybody Now', mix: ['shield', 'runner', 'grunt', 'brute'] },
-];
-
-export function getStageTheme(stage: number): Theme {
-  const local = (stage - 1) % 10;
-  return (stage <= 9 ? FIRST_SECTOR : THEMES[Math.ceil(stage / 10) % 2])[Math.min(8, local)];
-}
+// ---------------------------------------------------------------- waves
 
 const HP_UNITS = [4, 5.4, 7.8];
 const GOLD_UNITS = [3.9, 5.4, 7.9];
 const ELITES = [0, 1, 2];
 
-export function composeWave(stage: number, wave: number): VillainClass[] {
-  const theme = getStageTheme(stage);
-  const pick = (c: VillainClass): VillainClass => (stage >= CLASSES[c].from ? c : 'grunt');
+/** What the twist of a level changes in the fight. Maps take care of the mud and the powder kegs. */
+interface Rules {
+  /** how many villains, and how big they are */
+  count: number;
+  size: number;
+  speed: number;
+  /** health of the whole wave, to keep a level as hard as its neighbours */
+  hp: number;
+  gold: number;
+  /** how far the squad can see */
+  reach: number;
+  /** rows between which a wave sets off, seen from the barricade */
+  muster: readonly [number, number];
+  /** extra shield, as a share of health */
+  plate: number;
+}
+
+const PLAIN: Rules = { count: 1, size: 1, speed: 1, hp: 1, gold: 1, reach: RANGE, muster: MUSTER, plate: 0 };
+
+const RULES: Partial<Record<TwistId, Partial<Rules>>> = {
+  swarm: { count: 2, size: 0.76, speed: 1.06 },
+  giants: { count: 0.5, size: 1.34, speed: 0.86 },
+  hurry: { speed: 1.42, hp: 0.76 },
+  payday: { gold: 1.6 },
+  fog: { reach: 13.5, hp: 0.86 },
+  ambush: { muster: [9, 18], hp: 0.8 },
+  plated: { plate: 0.4, hp: 0.92 },
+};
+
+/** Who marches in, in no particular order. */
+export function composeWave(level: Level, wave: number): VillainClass[] {
+  const { mix } = level.theme;
+  const { count } = { ...PLAIN, ...RULES[level.twist] };
   const out: VillainClass[] = [];
   let units = 0;
-  const budget = HP_UNITS[wave - 1] + 0.35;
+  const budget = HP_UNITS[wave - 1] * count + 0.35;
   for (let i = 0; i < ELITES[wave - 1]; i++) {
     out.push('brute');
     units += CLASSES.brute.hp;
   }
   let i = wave - 1;
-  while (units < budget - 0.5 && out.length < 11) {
-    const c = pick(theme.mix[i++ % theme.mix.length]);
+  while (units < budget - 0.5 && out.length < 11 * Math.max(1, count * 0.8)) {
+    const c = mix[i++ % mix.length];
     // one medic or captain per wave is plenty, and brutes stay special
     if ((c === 'medic' || c === 'captain') && out.includes(c)) continue;
     if (c === 'sniper' && out.filter((o) => o === c).length > 1) continue;
@@ -380,77 +389,21 @@ export function composeWave(stage: number, wave: number): VillainClass[] {
   return out;
 }
 
-// ---------------------------------------------------------------- bosses
+/** Shields up front, support at the back. */
+const RANK: Record<VillainClass, number> = { shield: 0, runner: 1, grunt: 2, bomber: 2, brute: 3, flyer: 3, captain: 3.5, gunner: 4, sniper: 4.5, medic: 5 };
 
-type AttackKind = 'half' | 'lanes' | 'sweep' | 'lobs' | 'summon' | 'guard' | 'decoys' | 'dash';
-
-interface AttackDef {
-  id: string;
-  callout: string;
-  kind: AttackKind;
-  fx?: HazardFx;
-  lob?: LobFx;
-  count?: number;
-  freeze?: boolean;
+/** Place of number `i` out of `n` in a formation: sideways, and rows behind the first. */
+function lineUp(formation: Formation, i: number, n: number, side: number): { x: number; back: number } {
+  if (formation === 'wedge') {
+    const rank = Math.ceil((i % 7) / 2);
+    return { x: (i % 2 ? -1 : 1) * rank * 1.35, back: rank * 1.6 + Math.floor(i / 7) * 5 };
+  }
+  if (formation === 'column') return { x: side * 1.6 + (i % 2 ? 0.75 : -0.75), back: Math.floor(i / 2) * 1.7 };
+  if (formation === 'flanks') return { x: (i % 2 ? -1 : 1) * (3.5 - (i % 4 > 1 ? 1.3 : 0)), back: Math.floor(i / 4) * 2.4 };
+  const row = Math.floor(i / 4);
+  const inRow = Math.min(4, n - row * 4);
+  return { x: (inRow === 1 ? 0 : ((i % 4) / (inRow - 1) - 0.5) * 7) + (row % 2 ? 0.6 : -0.3), back: row * 3 };
 }
-
-export const BOSS_ATTACKS: Record<BiomeDef['headgear'], AttackDef[]> = {
-  fedora: [
-    { id: 'tommy', callout: 'Bullet sweep!', kind: 'sweep', fx: 'bullets' },
-    { id: 'goons', callout: 'Get them, boys!', kind: 'summon', count: 3 },
-  ],
-  visorHelmet: [
-    { id: 'fist', callout: 'Iron fist!', kind: 'half', fx: 'fist' },
-    { id: 'vault', callout: 'Vault closed!', kind: 'guard' },
-  ],
-  gasMask: [
-    { id: 'globs', callout: 'Slime time!', kind: 'lobs', lob: 'slime', count: 4 },
-    { id: 'puddle', callout: 'Sludge wave!', kind: 'half', fx: 'slime' },
-  ],
-  ninjaHood: [
-    { id: 'dash', callout: 'Shadow slash!', kind: 'dash', fx: 'blade' },
-    { id: 'stars', callout: 'Shuriken storm!', kind: 'lobs', lob: 'shuriken', count: 5 },
-  ],
-  magmaHorns: [
-    { id: 'meteors', callout: 'Meteor shower!', kind: 'lobs', lob: 'meteor', count: 5 },
-    { id: 'pound', callout: 'Ground pound!', kind: 'half', fx: 'lava' },
-  ],
-  iceCrown: [
-    { id: 'coldray', callout: 'Freeze ray!', kind: 'half', fx: 'ice', freeze: true },
-    { id: 'icicles', callout: 'Icicle rain!', kind: 'lobs', lob: 'icicle', count: 5 },
-  ],
-  pirateTricorn: [
-    { id: 'cannon', callout: 'Fire the cannon!', kind: 'lobs', lob: 'cannonball', count: 5 },
-    { id: 'broadside', callout: 'Broadside!', kind: 'sweep', fx: 'broadside' },
-  ],
-  desertCrown: [
-    { id: 'mirage', callout: 'Find the real king!', kind: 'decoys' },
-    { id: 'spikes', callout: 'Rise, sands!', kind: 'lanes', fx: 'sand' },
-  ],
-  voidHood: [
-    { id: 'beam', callout: 'Star beam!', kind: 'sweep', fx: 'beam' },
-    { id: 'orbs', callout: 'Orbs away!', kind: 'lobs', lob: 'orb', count: 6 },
-  ],
-  omegaHalo: [
-    { id: 'gauntlet', callout: 'Doom gauntlet!', kind: 'half', fx: 'doom' },
-    { id: 'skulls', callout: 'Skull barrage!', kind: 'lobs', lob: 'skull', count: 6 },
-    { id: 'judgement', callout: 'Final judgement!', kind: 'sweep', fx: 'beam' },
-    { id: 'army', callout: 'Kneel!', kind: 'summon', count: 4 },
-  ],
-};
-
-export const BOSS_QUOTES: Record<BiomeDef['headgear'], string> = {
-  fedora: 'Nice street. Would be a shame if something happened to it.',
-  visorHelmet: 'You want in? Knock. I dare you.',
-  gasMask: 'Do forgive the smell. It is me.',
-  ninjaHood: 'You already lost. You just have not noticed.',
-  magmaHorns: 'I like my heroes well done.',
-  iceCrown: 'Chill out. Permanently.',
-  pirateTricorn: 'Hand over the guns and nobody walks the plank!',
-  desertCrown: 'Which of me would you like to lose to?',
-  voidHood: 'Your planet has been reviewed. One star.',
-  omegaHalo: 'A hundred stages. For this. Kneel.',
-};
 
 // ---------------------------------------------------------------- the simulation
 
@@ -466,9 +419,13 @@ export class Combat {
   stage = 1;
   wave = 1;
   waves = 3;
+  level: Level = getLevel(1);
   biome: BiomeDef = getBiomeForStage(1);
+  readonly ground = new Ground();
   status: CombatStatus = 'run';
   time = 0;
+  /** seconds spent on this level so far */
+  clock = 0;
   /** distance covered, scrolls the scenery */
   travel = 0;
   runLeft = 0;
@@ -496,7 +453,11 @@ export class Combat {
   met = new Set<VillainClass>();
 
   private nextId = 1;
+  private rules: Rules = PLAIN;
+  private runSpeed = RUN_SPEED;
   private wantX: number | null = null;
+  private lookT = 0;
+  private lookX = 0;
   private idle = 99;
   private strikes: Array<{ t: number; left: number }> = [];
   private bombs: Array<{ t: number; x: number; z: number; damage: number }> = [];
@@ -505,7 +466,11 @@ export class Combat {
   private intercept = 3;
   private group = 1;
 
-  constructor(private readonly rnd: () => number = Math.random) {}
+  constructor(private readonly rnd: () => number = Math.random) {
+    this.ground.load(getMap(1), 0, this.newId, { crate: 1, barrel: 1 });
+  }
+
+  private newId = () => this.nextId++;
 
   // ---- set-up
 
@@ -513,7 +478,7 @@ export class Combat {
     this.loadout = l;
     const size = Math.max(1, Math.min(5, Math.max(l.recruits, l.tiers.length)));
     while (this.heroes.length < size) {
-      this.heroes.push({ cooldown: this.rnd() * 0.3, burst: 0, burstT: 0, target: 0, stun: 0, frozen: false, aim: 0, ramp: 0, firing: 0 });
+      this.heroes.push({ cooldown: this.rnd() * 0.3, burst: 0, burstT: 0, target: 0, stun: 0, frozen: false, aim: 0, ramp: 0, firing: 0, keg: 0 });
     }
     this.heroes.length = size;
   }
@@ -527,12 +492,18 @@ export class Combat {
       this.crates = [];
     }
     this.biome = biome;
-    this.waves = isBossStageNumber(stage) ? 1 : 3;
+    this.level = getLevel(stage);
+    this.rules = { ...PLAIN, ...RULES[this.level.twist] };
+    const map = getMap(stage);
+    this.waves = map.stops;
     this.wave = 1;
+    this.clock = 0;
     this.clearRoad();
     this.wall = 100;
     if (fresh) this.bossTimer = BOSS_TIMER_SECONDS;
-    this.beginRun(run);
+    this.beginRun(run, run * RUN_SPEED);
+    const base = getEnemyBaseHp(stage);
+    this.ground.load(map, run * RUN_SPEED, this.newId, { crate: base * CRATE_HP, barrel: 1 });
     this.spawnWave();
   }
 
@@ -551,12 +522,19 @@ export class Combat {
       h.frozen = false;
       h.target = 0;
       h.burst = 0;
+      h.keg = 0;
     }
   }
 
-  private beginRun(seconds: number) {
+  private beginRun(seconds: number, metres: number) {
     this.status = 'run';
     this.runLeft = Math.max(0.05, seconds);
+    this.runSpeed = metres / this.runLeft;
+  }
+
+  /** How far the squad can see, less than the guns reach in fog. */
+  get reach(): number {
+    return this.rules.reach;
   }
 
   /** Place of a hero in the line-up, or -1 while they are not fighting. */
@@ -667,6 +645,16 @@ export class Combat {
     return true;
   }
 
+  /** A tap sets off a barrel at once; crates take a beating, and the squad joins in. */
+  tapThing(id: number): boolean {
+    const t = this.ground.find(id);
+    if (!t) return false;
+    t.mark = 2.5;
+    this.hitThing(t, this.tapDamage() * 1.5);
+    this.bumpCombo(0);
+    return true;
+  }
+
   tapHero(index: number): boolean {
     const h = this.heroes[index];
     if (!h || !h.frozen) return false;
@@ -699,22 +687,30 @@ export class Combat {
     }
 
     if (this.status === 'run') {
-      const step = Math.min(dt, this.runLeft) * RUN_SPEED;
+      const step = Math.min(dt, this.runLeft) * this.runSpeed;
       this.travel += step;
-      for (const f of this.foes) f.z += step * 0.55;
-      for (const c of this.crates) c.z += step;
+      this.ground.shift += step;
+      for (const list of [this.foes, this.crates, this.vortices, this.bombs]) for (const it of list) it.z += step;
       this.runLeft -= dt;
-      if (this.runLeft <= 0) this.status = 'fight';
+      if (this.runLeft <= 0) {
+        this.status = 'fight';
+        this.ground.shift = this.ground.front * CELL;
+      }
     }
     for (const f of this.foes) {
       f.flash = Math.max(0, f.flash - dt * 7);
       f.squash = Math.max(0, f.squash - dt * 6);
       f.mark = Math.max(0, f.mark - dt);
     }
+    for (const t of this.ground.things) {
+      t.flash = Math.max(0, t.flash - dt * 7);
+      t.mark = Math.max(0, t.mark - dt);
+    }
     if (this.status === 'won' || this.status === 'lost') {
       this.updateShots(dt);
       return;
     }
+    this.clock += dt;
 
     const still = this.frozen;
     if (!still) {
@@ -727,6 +723,7 @@ export class Combat {
     if (this.status === 'fight') this.updateHeroes(dt);
     this.updateShots(dt);
     this.updateVortices(dt);
+    this.updateThings(dt);
     this.updateStrikes(dt);
     this.updateCrates(dt);
     this.foes = this.foes.filter((f) => !f.dead);
@@ -784,14 +781,26 @@ export class Combat {
     const crate = this.crates.find((c) => c.y <= 0);
     if (crate) return Math.max(-SLIDE, Math.min(SLIDE, crate.x));
     if (this.boss) return Math.max(-SLIDE, Math.min(SLIDE, this.boss.x)) * 0.8;
-    let wx = 0;
-    let w = 0;
-    for (const f of this.foes) {
-      const k = 1 / (3 + Math.max(0, MELEE_Z - f.z));
-      wx += f.x * k;
-      w += k;
+    // Somewhere with a good view of whoever is closest, straight ahead if possible.
+    if (this.time < this.lookT) return this.lookX;
+    this.lookT = this.time + 0.2;
+    let top = -Infinity;
+    const from = this.lookX;
+    for (let i = -5; i <= 5; i++) {
+      const x = (i / 5) * SLIDE;
+      let s = Math.abs(x - from) * -0.012;
+      for (const f of this.foes) {
+        if (f.dead || f.z < -RANGE) continue;
+        let seen = 0;
+        for (const side of [-1.6, 0, 1.6]) if (f.kind === 'boss' || f.y > 1 || this.ground.cover(x + side, -0.9, f.x, f.z) < 0) seen += 1;
+        s += (seen * (Math.abs(f.x - x) < LINE_UP ? 1.5 : 1)) / (3 + Math.max(0, MELEE_Z - f.z));
+      }
+      if (s > top) {
+        top = s;
+        this.lookX = x;
+      }
     }
-    return w ? Math.max(-SLIDE, Math.min(SLIDE, wx / w)) : 0;
+    return this.lookX;
   }
 
   private updateHeroes(dt: number) {
@@ -812,13 +821,8 @@ export class Combat {
         return;
       }
       const stats = getGunStats(l.tiers[i]);
-      let foe = this.find(h.target);
-      const marked = this.foes.find((f) => f.mark > 0 && !f.dead && f.z > -RANGE);
-      if (marked && foe !== marked) foe = marked;
-      if (!foe || foe.dead || foe.z < -RANGE || (foe.hp + foe.shield <= foe.incoming && foe.kind !== 'boss')) {
-        foe = this.pickTarget(i, stats.style);
-        h.ramp = 0;
-      }
+      const foe = this.choose(i, stats.style);
+      if (foe?.id !== h.target) h.ramp = 0;
       if (!foe) {
         h.target = 0;
         h.aim *= 1 - Math.min(1, dt * 6);
@@ -850,13 +854,55 @@ export class Combat {
     });
   }
 
+  /** Can this hero hit something there? Rockets and black holes fly over cover, and rails go through it. */
+  private sees(hero: number, style: FireStyle | null, x: number, z: number): boolean {
+    return style === 'rocket' || style === 'void' || style === 'rail' || this.ground.cover(this.heroX(hero), this.heroZ(hero) - 0.9, x, z) < 0;
+  }
+
+  private exposed(hero: number, style: FireStyle, f: Foe): boolean {
+    return f.kind === 'boss' || f.kind === 'decoy' || f.y > 1 || this.sees(hero, style, f.x, f.z);
+  }
+
+  private aimAt(t: Thing): Target {
+    return { id: t.id, x: t.x, y: -0.35, z: this.ground.thingZ(t) };
+  }
+
+  /** The player's pick comes first, then whatever this hero was busy with, then the best choice. */
+  private choose(i: number, style: FireStyle): Foe | Target | undefined {
+    const h = this.heroes[i];
+    const wanted = this.foes.find((f) => f.mark > 0 && !f.dead && f.z > -this.reach);
+    if (wanted && this.exposed(i, style, wanted)) return wanted;
+    const thing = this.ground.things.find((t) => (t.mark > 0 && t.tile !== BARREL) || t.id === h.keg);
+    if (thing) {
+      const at = this.aimAt(thing);
+      if (this.sees(i, style, at.x, at.z)) return at;
+      if (thing.id === h.keg) h.keg = 0;
+    }
+    const foe = this.find(h.target);
+    if (foe && !foe.dead && foe.z >= -this.reach && (foe.kind === 'boss' || foe.hp + foe.shield > foe.incoming) && this.exposed(i, style, foe)) return foe;
+    return this.pickTarget(i, style) ?? this.clearTheWay(i, style);
+  }
+
+  /** Nobody in sight: shoot the crate that the nearest villain hides behind. */
+  private clearTheWay(i: number, style: FireStyle): Target | undefined {
+    let near: Foe | undefined;
+    for (const f of this.foes) if (!f.dead && f.z > -this.reach && f.incoming < f.hp && (!near || f.z > near.z)) near = f;
+    if (!near) return undefined;
+    const cell = this.ground.cover(this.heroX(i), this.heroZ(i) - 0.9, near.x, near.z);
+    const crate = this.ground.things.find((t) => t.cell === cell);
+    if (!crate) return undefined;
+    const at = this.aimAt(crate);
+    return this.sees(i, style, at.x, at.z) ? at : undefined;
+  }
+
   private pickTarget(hero: number, style: FireStyle): Foe | undefined {
     const hx = this.heroX(hero);
     let best: Foe | undefined;
     let top = -Infinity;
     for (const f of this.foes) {
-      if (f.dead || f.z < -RANGE || f.spawn < 0.6) continue;
+      if (f.dead || f.z < -this.reach || f.spawn < 0.6) continue;
       if (f.kind !== 'boss' && f.hp + f.shield <= f.incoming) continue;
+      if (!this.exposed(hero, style, f)) continue;
       // nearest first, own lane preferred; support villains and lit fuses matter more
       let s = f.z * 0.5 - Math.abs(f.x - hx) * 0.55 - f.incoming / f.maxHp;
       if ((f.cls === 'medic' || f.cls === 'captain') && f.kind !== 'boss') s += 2.5;
@@ -879,8 +925,10 @@ export class Combat {
     return { damage: base * l.damage * (crit ? this.critPower : 1), crit };
   }
 
-  private fire(i: number, foe: Foe, stats: ReturnType<typeof getGunStats>) {
+  private fire(i: number, target: Foe | Target, stats: ReturnType<typeof getGunStats>) {
     const h = this.heroes[i];
+    const foe = target as Foe;
+    const thing = this.ground.find(target.id);
     const style = stats.style;
     const hx = this.heroX(i);
     const hz = this.heroZ(i) - 0.9;
@@ -901,6 +949,7 @@ export class Combat {
         hits.push(f.id);
         this.hurt(f, damage * (f === foe ? 1 : 0.7), { crit, tap: false, pierce: true, shove: 1.1, hero: i });
       }
+      if (thing) this.hitThing(thing, damage);
       const far = 34 / len;
       this.events.push({ t: 'rail', hero: i, tier: stats.tier, tx: hx + dx * far, tz: hz + dz * far, hits });
       return;
@@ -908,8 +957,9 @@ export class Combat {
     if (style === 'arc') {
       const { damage, crit } = this.roll(i, base);
       const chain = [foe.id];
-      this.hurt(foe, damage, { crit, tap: false, pierce: true, shove: 0.3, hero: i });
-      let from: Foe = foe;
+      if (thing) this.hitThing(thing, damage);
+      else this.hurt(foe, damage, { crit, tap: false, pierce: true, shove: 0.3, hero: i });
+      let from: Target = foe;
       for (let n = 0; n < 3; n++) {
         let next: Foe | undefined;
         let near = 4.8;
@@ -933,7 +983,8 @@ export class Combat {
       h.ramp = Math.min(1, h.ramp + 0.045);
       const { damage, crit } = this.roll(i, base * (1 + h.ramp * 0.45));
       this.events.push({ t: 'beam', hero: i, tier: stats.tier, foe: foe.id, ramp: h.ramp });
-      this.hurt(foe, damage, { crit, tap: false, pierce: false, hero: i });
+      if (thing) this.hitThing(thing, damage);
+      else this.hurt(foe, damage, { crit, tap: false, pierce: false, hero: i });
       return;
     }
 
@@ -941,7 +992,7 @@ export class Combat {
     for (let p = 0; p < pellets; p++) {
       let to = foe;
       const dist = Math.max(1, hz - foe.z);
-      if (style === 'spread' && p > 0) {
+      if (style === 'spread' && p > 0 && !thing) {
         // Pellets fan out: at range some find a neighbour, some find nothing.
         const side = this.foes.filter((f) => !f.dead && f !== foe && Math.abs(f.x - foe.x) < 2.6 && Math.abs(f.z - foe.z) < 4);
         const stray = Math.min(0.55, Math.max(0, (dist - 5) / 34));
@@ -958,7 +1009,7 @@ export class Combat {
         t: 0, dur: Math.max(0.05, dist / speed), damage, crit,
         bend: style === 'rocket' ? (this.rnd() - 0.5) * 7 : 0,
       };
-      to.incoming += damage;
+      if (!thing) to.incoming += damage;
       this.shots.push(shot);
       this.events.push({ t: 'shot', hero: i, style, tier: stats.tier, shot, foe: to.id });
     }
@@ -977,8 +1028,11 @@ export class Combat {
       if (s.t < s.dur) continue;
       this.shots.splice(i, 1);
       if (foe) foe.incoming = Math.max(0, foe.incoming - s.damage);
+      const thing = foe ? undefined : this.ground.find(s.foe);
+      if (thing) this.hitThing(thing, s.damage);
       if (s.style === 'rocket') {
         this.events.push({ t: 'blast', fx: 'rocket', x: s.tx, z: s.tz, r: 2.2, tier: s.tier });
+        this.rattle(s.tx, s.tz, 2.2, s.damage * 0.5);
         for (const f of [...this.foes]) {
           if (f.dead) continue;
           const d = Math.hypot(f.x - s.tx, f.z - s.tz);
@@ -992,7 +1046,7 @@ export class Combat {
         continue;
       }
       let hit = foe && !foe.dead ? foe : undefined;
-      if (!hit) {
+      if (!hit && !thing) {
         // Target fell first: carry on into whoever stands right behind.
         let near = 2.2;
         for (const f of this.foes) {
@@ -1018,13 +1072,16 @@ export class Combat {
         const d = Math.hypot(dx, dz);
         if (d < 3.6 && d > 0.25) {
           const pull = (dt * 4.2) / Math.sqrt(f.mass) / d;
-          f.x += dx * pull;
-          f.z += dz * pull;
+          if (f.cls === 'flyer') {
+            f.x += dx * pull;
+            f.z += dz * pull;
+          } else this.ground.push(f, dx * pull, dz * pull);
         }
       }
       if (v.t < v.dur) continue;
       this.vortices.splice(i, 1);
       this.events.push({ t: 'blast', fx: 'void', x: v.x, z: v.z, r: 2.7, tier: v.tier });
+      this.rattle(v.x, v.z, 2.7, v.damage);
       for (const f of [...this.foes]) {
         if (!f.dead && Math.hypot(f.x - v.x, f.z - v.z) < (f.kind === 'boss' ? 3.6 : 2.7)) {
           this.hurt(f, v.damage, { crit: false, tap: false, pierce: true, shove: 0.4 });
@@ -1041,8 +1098,11 @@ export class Combat {
         s.t += 0.17;
         const row = 4 - s.left;
         const z = -5.5 - row * 4.2;
-        for (const x of [-2.4 + (row % 2) * 1.2, 1.8 + (row % 2) * 1.2]) this.events.push({ t: 'blast', fx: 'air', x, z, r: 2.6, tier: 1 });
         const dps = this.dps();
+        for (const x of [-2.4 + (row % 2) * 1.2, 1.8 + (row % 2) * 1.2]) {
+          this.events.push({ t: 'blast', fx: 'air', x, z, r: 2.6, tier: 1 });
+          this.rattle(x, z, 2.6, dps);
+        }
         for (const f of [...this.foes]) {
           if (!f.dead) this.hurt(f, dps * (f.kind === 'boss' ? 0.9 : 1.15), { crit: false, tap: false, pierce: true, shove: 1.6 });
         }
@@ -1056,10 +1116,71 @@ export class Combat {
       if (b.t > 0) continue;
       this.bombs.splice(i, 1);
       this.events.push({ t: 'blast', fx: 'bomb', x: b.x, z: b.z, r: 2.9, tier: 1 });
+      this.rattle(b.x, b.z, 2.7, b.damage);
       for (const f of [...this.foes]) {
-        const d = Math.hypot(f.x - b.x, f.z - b.z);
+        const d = Math.max(0, Math.hypot(f.x - b.x, f.z - b.z) - (f.kind === 'boss' ? 1.2 : 0));
         if (!f.dead && d < 2.9) this.hurt(f, b.damage * (1 - d * 0.14), { crit: false, tap: false, pierce: true, shove: 2.2 });
       }
+    }
+  }
+
+  // ---- crates and barrels
+
+  private updateThings(dt: number) {
+    for (const t of [...this.ground.things]) {
+      if (t.tile !== BARREL) continue;
+      if (t.fuse >= 0) {
+        t.fuse -= dt;
+        if (t.fuse <= 0) this.blowUp(t);
+        continue;
+      }
+      if (this.status !== 'fight' || this.heroes.some((h) => h.keg === t.id)) continue;
+      // The squad sets barrels off by itself, but gives a player who is at it the chance to time it better.
+      const z = this.ground.thingZ(t);
+      let crowd = 0;
+      if (z > -this.reach) for (const f of this.foes) if (!f.dead && f.y < 1 && Math.hypot(f.x - t.x, f.z - z) < (f.kind === 'boss' ? 3 : 1.9)) crowd += f.kind === 'minion' ? f.size : 2;
+      t.near = crowd >= 1.9 ? t.near + dt : 0;
+      if (t.near < (this.steering ? 1 : 0.4)) continue;
+      const hero = this.heroes.findIndex((h, i) => h.stun <= 0 && i < this.loadout.tiers.length && this.sees(i, null, t.x, z));
+      if (hero >= 0) this.heroes[hero].keg = t.id;
+    }
+  }
+
+  private hitThing(t: Thing, damage: number) {
+    if (!this.ground.things.includes(t)) return;
+    const z = this.ground.thingZ(t);
+    t.hp -= damage;
+    t.flash = 1;
+    this.events.push({ t: 'knock', thing: t.id, x: t.x, z, barrel: t.tile === BARREL });
+    if (t.hp > 0) return;
+    if (t.tile === BARREL) this.blowUp(t);
+    else {
+      // Now and then somebody has hidden their savings in one.
+      const gold = this.rnd() < 0.22 ? Math.max(1, Math.floor(getEnemyGoldValue(this.stage, 'minion') * 0.6 * this.loadout.goldMult)) : 0;
+      this.goldOut += gold;
+      this.ground.remove(t);
+      this.events.push({ t: 'smash', thing: t.id, cell: t.cell, x: t.x, z, barrel: false, gold });
+    }
+  }
+
+  private blowUp(t: Thing) {
+    const z = this.ground.thingZ(t);
+    this.ground.remove(t);
+    this.events.push({ t: 'smash', thing: t.id, cell: t.cell, x: t.x, z, barrel: true, gold: 0 });
+    this.bombs.push({ t: 0, x: t.x, z, damage: this.blastDamage });
+  }
+
+  /** What a barrel or a bomber's bag does to whoever stands next to it. */
+  private get blastDamage(): number {
+    return getEnemyBaseHp(this.stage) * (this.has(WHO.nova) ? 1.35 : 0.9);
+  }
+
+  /** An explosion lights the fuse of barrels nearby and splinters crates. */
+  private rattle(x: number, z: number, r: number, damage: number) {
+    for (const t of [...this.ground.things]) {
+      if (Math.hypot(t.x - x, this.ground.thingZ(t) - z) > r + 0.2) continue;
+      if (t.tile !== BARREL) this.hitThing(t, damage);
+      else if (t.fuse < 0) t.fuse = 0.09 + this.rnd() * 0.08;
     }
   }
 
@@ -1139,7 +1260,7 @@ export class Combat {
       if (lost.length) this.events.push({ t: 'panic', ids: lost.map((o) => o.id) });
     }
     if (foe.cls === 'bomber' && foe.kind !== 'boss') {
-      this.bombs.push({ t: 0.09, x: foe.x, z: foe.z, damage: getEnemyBaseHp(this.stage) * (this.has(WHO.nova) ? 1.35 : 0.9) });
+      this.bombs.push({ t: 0.09, x: foe.x, z: foe.z, damage: this.blastDamage });
     }
     if (foe.kind === 'boss') {
       this.hazards = [];
@@ -1186,43 +1307,47 @@ export class Combat {
     return {
       id: this.nextId++, cls, kind, x, y: 0, z, home: x, seed: this.rnd() * 6.28,
       hp, maxHp: hp, shield: 0, maxShield: 0, gold, speed: def.speed * (0.92 + this.rnd() * 0.16), pace: 0, stride: this.rnd() * 3, shove: 0, mass: def.mass,
-      spawn: 0, flash: 0, squash: 0, strike: 0, timer: def.every * (0.4 + this.rnd() * 0.5), stun: 0, mark: 0, hype: 0, aim: x, incoming: 0, lit: false, dead: false,
+      size: 1, lean: 1, hx: 0, hz: 1, spawn: 0, flash: 0, squash: 0, strike: 0, timer: def.every * (0.4 + this.rnd() * 0.5), stun: 0, mark: 0, hype: 0, aim: x, incoming: 0, lit: false, dead: false,
     };
   }
 
   private spawnWave() {
-    const stage = this.stage;
+    const { stage, level, rules, ground } = this;
     const base = getEnemyBaseHp(stage);
-    const ahead = this.runLeft * RUN_SPEED * 0.55;
     this.events.push({ t: 'wave', wave: this.wave });
-    if (isBossStageNumber(stage)) {
-      this.spawnBoss(base, ahead);
+    if (level.boss) {
+      this.spawnBoss(base);
       return;
     }
-    const list = composeWave(stage, this.wave);
+    const list = composeWave(level, this.wave);
     let hpSum = 0;
     let goldSum = 0;
     for (const c of list) {
-      hpSum += CLASSES[c].hp + (c === 'shield' ? SHIELD_PART : 0);
+      hpSum += CLASSES[c].hp * (1 + (c === 'shield' ? 0 : rules.plate)) + (c === 'shield' ? SHIELD_PART : 0);
       goldSum += CLASSES[c].gold;
     }
-    const hpK = (HP_UNITS[this.wave - 1] / hpSum) * base;
-    const goldK = (GOLD_UNITS[this.wave - 1] / goldSum) * getEnemyGoldValue(stage, 'minion');
+    // Where the road keeps villains under fire for longer, they bring more health.
+    const exposure = Math.max(0.78, Math.min(1.3, ground.map.exposure[this.wave - 1]));
+    const hpK = (HP_UNITS[this.wave - 1] / hpSum) * base * rules.hp * exposure;
+    const goldK = (GOLD_UNITS[this.wave - 1] / goldSum) * getEnemyGoldValue(stage, 'minion') * rules.gold;
 
-    // Shields up front, support at the back.
-    const rank: Record<VillainClass, number> = { shield: 0, runner: 1, grunt: 2, bomber: 2, brute: 3, flyer: 3, captain: 3.5, gunner: 4, sniper: 4.5, medic: 5 };
-    const sorted = [...list].sort((a, b) => rank[a] - rank[b]);
-    const perRow = 4;
+    const sorted = [...list].sort((a, b) => RANK[a] - RANK[b]);
+    const side = this.rnd() < 0.5 ? -1 : 1;
+    const [near, far] = rules.muster;
+    const taken = new Set<number>();
     sorted.forEach((c, i) => {
-      const row = Math.floor(i / perRow);
-      const inRow = Math.min(perRow, sorted.length - row * perRow);
-      const col = i % perRow;
-      const spread = inRow === 1 ? 0 : (col / (inRow - 1) - 0.5) * 2;
-      const x = spread * 3.5 + (row % 2 ? 0.6 : -0.3) + (this.rnd() - 0.5) * 0.8;
-      const z = SPAWN_Z - ahead - row * 2.3 - this.rnd() * 1.2;
       const def = CLASSES[c];
-      const f = this.makeFoe(c, c === 'brute' ? 'elite' : 'minion', Math.max(-3.9, Math.min(3.9, x)), z, def.hp * hpK, def.gold * goldK);
+      const place = lineUp(level.formation, i, sorted.length, side);
+      const x = clampRoad(place.x * (rules.count > 1 ? 1.1 : 1) + (this.rnd() - 0.5) * 0.8);
+      const row = ground.front + near + 0.5 + Math.min(far - near - 1, place.back + this.rnd() * 1.4);
+      const at = c === 'flyer' ? { x, z: ground.z(row) } : ground.spot(x, ground.z(row), ground.front + near, ground.front + far, taken);
+      const f = this.makeFoe(c, c === 'brute' ? 'elite' : 'minion', at.x, at.z, def.hp * hpK, def.gold * goldK);
+      f.size = rules.size;
+      f.mass *= rules.size * rules.size;
+      f.speed *= rules.speed;
+      f.lean = this.leaning(at.x);
       if (c === 'shield') f.shield = f.maxShield = SHIELD_PART * hpK;
+      else if (rules.plate) f.shield = f.maxShield = f.hp * rules.plate;
       if (c === 'flyer') f.y = 2.3;
       this.foes.push(f);
       if (!this.met.has(c)) {
@@ -1232,6 +1357,11 @@ export class Combat {
     });
   }
 
+  /** Most villains stay on their side of the road, some would rather cross it. */
+  private leaning(x: number): number {
+    return this.rnd() < 0.3 ? Math.floor(this.rnd() * 3) : x < -1.4 ? 0 : x > 1.4 ? 2 : 1;
+  }
+
   private updateFoe(f: Foe, dt: number) {
     if (f.kind === 'boss') {
       f.spawn = Math.min(1, f.spawn + dt * 1.6);
@@ -1239,11 +1369,13 @@ export class Combat {
     }
     f.spawn = Math.min(1, f.spawn + dt * 3.2);
     f.pace = 0;
+    const flies = f.cls === 'flyer';
     if (f.shove > 0) {
-      f.z -= f.shove * dt * 2.4;
+      const back = f.shove * dt * 2.4;
+      if (flies) f.z -= back;
+      else this.ground.push(f, 0, -back);
       f.shove = Math.max(0, f.shove - dt * 9);
     }
-    f.z = Math.max(f.z, FAR_Z);
     f.hype = Math.max(0, f.hype - dt);
     if (f.stun > 0) {
       f.stun -= dt;
@@ -1253,19 +1385,22 @@ export class Combat {
     if (f.kind === 'decoy') return;
     const def = CLASSES[f.cls];
     // Villains jog in from the far end, then settle into their own pace.
-    const hurry = f.z < -20 ? 2.5 : 1;
+    const hurry = f.z < -20 && this.status === 'fight' ? 2.3 : 1;
     let speed = f.speed * hurry * (f.hype > 0 ? 1.7 : 1);
     let stopAt = MELEE_Z + (f.cls === 'brute' ? -0.5 : 0);
     const t = this.time + f.seed;
 
-    if (f.cls === 'runner') f.x = clampRoad(f.home + Math.sin(t * 2.5) * 1.25);
-    if (f.cls === 'gunner') stopAt = -13 + Math.sin(f.seed) * 1.4;
-    if (f.cls === 'flyer') {
+    if (flies) {
       stopAt = -5.6;
       f.y = 2.3 + Math.sin(t * 2) * 0.18;
       f.x = clampRoad(f.home + Math.sin(t * 0.9) * 2.2);
     }
-    if (f.cls === 'sniper') stopAt = -14.6 + Math.sin(f.seed) * 1.2;
+    if (f.cls === 'gunner' || f.cls === 'sniper') {
+      stopAt = f.cls === 'gunner' ? -13 + Math.sin(f.seed) * 1.4 : -14.6 + Math.sin(f.seed) * 1.2;
+      // Nobody shoots through a wall: they walk on until they can see the squad.
+      stopAt = Math.max(stopAt, 1.2 - this.reach);
+      if (f.z >= stopAt - 0.1 && f.z < -7 && this.ground.cover(this.squadX, -0.9, f.x, f.z) >= 0) stopAt = -7;
+    }
     if (f.cls === 'medic' || f.cls === 'captain') {
       let front = -99;
       for (const o of this.foes) if (!o.dead && o !== f && !REAR.includes(o.cls)) front = Math.max(front, o.z);
@@ -1277,10 +1412,13 @@ export class Combat {
     }
 
     if (f.z < stopAt - 0.02) {
-      const step = Math.min(speed * dt, stopAt - f.z);
-      f.z += step;
+      if (flies) f.z += Math.min(speed * dt, stopAt - f.z);
+      else {
+        speed *= this.ground.pace(f.x, f.z);
+        this.ground.walk(f, Math.min(speed * dt, Math.max(stopAt - f.z, 0.01)), dt, f.cls === 'runner' ? Math.sin(t * 2.5) * 1.3 : 0);
+      }
       f.pace = speed;
-      f.stride += step;
+      f.stride += (speed * dt) / f.size;
     }
     const arrived = f.z >= stopAt - 0.1;
 
@@ -1310,7 +1448,7 @@ export class Combat {
       f.dead = true;
       this.events.push({ t: 'blast', fx: 'bomb', x: f.x, z: f.z, r: 2.4, tier: 1 });
       this.events.push({ t: 'poof', foe: f.id, x: f.x, z: f.z });
-      this.hitWall(def.wall, f.x);
+      this.hitWall(def.wall * f.size * f.size, f.x);
       this.heroes.forEach((_, i) => {
         if (Math.abs(this.heroX(i) - f.x) < 1.4) this.stunHero(i, 1.4, false);
       });
@@ -1329,8 +1467,8 @@ export class Combat {
         for (const o of troops) o.hype = CHARGE;
         this.events.push({ t: 'charge', foe: f.id, ids: troops.map((o) => o.id) });
       } else {
-        this.hitWall(def.wall, f.x);
-        if (f.cls === 'flyer') {
+        this.hitWall(def.wall * f.size * f.size, f.x);
+        if (flies) {
           let near = -1;
           let d = 2.2;
           this.heroes.forEach((_, i) => {
@@ -1380,35 +1518,44 @@ export class Combat {
     this.hazards = this.hazards.filter((h) => h.owner !== f.id || h.landed);
   }
 
+  /** Nobody likes to be stepped on. On the map villains spread out in all directions, at the barricade side by side. */
   private separate(dt: number) {
-    for (let i = 0; i < this.foes.length; i++) {
-      const a = this.foes[i];
-      if (a.dead || a.kind === 'boss' || a.cls === 'flyer') continue;
-      for (let j = i + 1; j < this.foes.length; j++) {
-        const b = this.foes[j];
-        if (b.dead || b.kind === 'boss' || b.cls === 'flyer') continue;
-        const wide = a.cls === 'brute' || b.cls === 'brute' ? 1.7 : 1.15;
+    const { ground } = this;
+    const crowd = this.foes.filter((f) => !f.dead && f.kind !== 'boss' && f.kind !== 'decoy' && f.cls !== 'flyer');
+    for (let i = 0; i < crowd.length; i++) {
+      const a = crowd[i];
+      for (let j = i + 1; j < crowd.length; j++) {
+        const b = crowd[j];
+        const wide = ((a.cls === 'brute' || b.cls === 'brute' ? 1.7 : 1.15) * (a.size + b.size)) / 2;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
-        if (Math.abs(dx) < wide && Math.abs(dz) < 1.1) {
+        if (Math.abs(dx) >= wide || Math.abs(dz) >= 1.1) continue;
+        if (Math.max(a.z, b.z) > FRONT_Z - 0.7) {
           const push = (wide - Math.abs(dx)) * dt * 3 * (dx >= 0 ? 1 : -1);
-          a.x = clampRoad(a.x - push / a.mass);
-          b.x = clampRoad(b.x + push / b.mass);
-          a.home = clampRoad(a.home - push * 0.5);
-          b.home = clampRoad(b.home + push * 0.5);
+          ground.push(a, -push / a.mass, 0);
+          ground.push(b, push / b.mass, 0);
+          continue;
         }
+        const d = Math.hypot(dx, dz) || 0.01;
+        const room = wide * 0.85;
+        if (d >= room) continue;
+        const push = ((room - d) * dt * 3) / d;
+        ground.push(a, (-dx * push) / a.mass, (-dz * push) / a.mass);
+        ground.push(b, (dx * push) / b.mass, (dz * push) / b.mass);
       }
     }
+    for (const f of crowd) ground.settle(f);
   }
 
   // ---- boss
 
-  private spawnBoss(base: number, ahead: number) {
+  private spawnBoss(base: number) {
     const hp = base * ENEMY.boss;
-    const f = this.makeFoe('brute', 'boss', 0, -25 - ahead, hp, getEnemyGoldValue(this.stage, 'boss'));
+    // Waits in the middle of its arena until the squad has arrived.
+    const f = this.makeFoe('brute', 'boss', 0, this.ground.z(20), hp, getEnemyGoldValue(this.stage, 'boss'));
     const boss: Boss = {
       ...f, mass: 99, move: 'enter', k: 0, moveT: 0, moveDur: 1.6, attack: '', callout: '', weak: 0, weakMax: 0, guard: 0, rage: false, vanish: 0,
-      wait: 1.4, turn: 0, side: this.rnd() < 0.5 ? -1 : 1,
+      wait: 1.4, turn: 0, side: this.rnd() < 0.5 ? -1 : 1, attacks: attacksOf(this.biome),
     };
     this.boss = boss;
     this.foes.push(boss);
@@ -1437,8 +1584,8 @@ export class Combat {
     const line = -6.4 - left * 5.2;
     b.pace = 0;
     const speed = b.move === 'enter' ? 9 : 1.5;
-    if (b.move === 'enter' || b.move === 'idle') {
-      const sway = b.move === 'idle' ? Math.sin(this.time * 0.55 + b.seed) * 2.1 : 0;
+    if (this.status === 'fight' && (b.move === 'enter' || b.move === 'idle')) {
+      const sway = b.move === 'idle' ? Math.sin(this.time * 0.55 + b.seed) * 1.8 : 0;
       const dx = Math.max(-1.5 * dt, Math.min(1.5 * dt, sway - b.x));
       b.x += dx;
       if (b.z < line) {
@@ -1450,7 +1597,7 @@ export class Combat {
       b.stride += b.pace * dt;
     }
 
-    const attacks = BOSS_ATTACKS[this.biome.headgear];
+    const { attacks } = b;
     switch (b.move) {
       case 'enter':
         if (b.z >= line - 0.2 && b.k >= 1) this.setMove(b, 'idle', 1);
@@ -1535,16 +1682,20 @@ export class Combat {
       this.events.push({ t: 'summon' });
       const base = getEnemyBaseHp(this.stage);
       const gold = getEnemyGoldValue(this.stage, 'minion');
+      const taken = new Set<number>();
       for (let i = 0; i < (def.count ?? 3); i++) {
         const cls: VillainClass = i % 2 ? 'runner' : 'grunt';
-        const f = this.makeFoe(cls, 'minion', -3.3 + (6.6 * i) / ((def.count ?? 3) - 1), b.z - 1 + this.rnd(), base * CLASSES[cls].hp * 0.45, gold * 0.4);
+        const row = this.ground.row(b.z);
+        const at = this.ground.spot(-2.6 + (5.2 * i) / ((def.count ?? 3) - 1), b.z - 1 + this.rnd(), row - 2, row + 4, taken);
+        const f = this.makeFoe(cls, 'minion', at.x, at.z, base * CLASSES[cls].hp * 0.45, gold * 0.4);
+        f.lean = this.leaning(at.x);
         this.foes.push(f);
       }
     } else if (def.kind === 'guard') {
       b.guard = 3.4;
     } else if (def.kind === 'decoys') {
       this.events.push({ t: 'summon' });
-      const spots = [-3.1, 0, 3.1];
+      const spots = [-2.6, 0, 2.6];
       const mine = Math.floor(this.rnd() * 3);
       spots.forEach((x, i) => {
         if (i === mine) {
@@ -1555,7 +1706,7 @@ export class Combat {
         this.foes.push(d);
       });
     } else if (def.kind === 'dash') {
-      b.x = clampRoad(-Math.sign(b.x || 1) * 2.2);
+      b.x = -Math.sign(b.x || 1) * 1.9;
     }
   }
 
@@ -1694,7 +1845,8 @@ export class Combat {
       this.wave += 1;
       this.wall = Math.min(100, this.wall + 20);
       this.events.push({ t: 'waveClear' });
-      this.beginRun(0.62);
+      this.beginRun(MOVE_UP, STOP_ROWS * CELL);
+      this.ground.moveTo((this.wave - 1) * STOP_ROWS);
       this.spawnWave();
       return;
     }
@@ -1705,4 +1857,4 @@ export class Combat {
   }
 }
 
-const clampRoad = (x: number) => Math.max(-4.1, Math.min(4.1, x));
+const clampRoad = (x: number) => Math.max(-EDGE, Math.min(EDGE, x));

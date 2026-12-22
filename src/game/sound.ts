@@ -69,6 +69,9 @@ const TUNES: Tune[] = [
   { root: 36, scale: HARMONIC, bpm: 128, swing: 0, bars: [0, 5, 0, 4], voice: 'bell', bass: [0, _, 0, _, 0, _, 0, 4, 0, _, 0, _, 1, _, 0, _], lead: [7, _, _, _, 8, _, _, 7, _, _, 4, _, 6, _, _, _] },
 ];
 
+/** Semitones each world is played above or below the first one; higher also means a little faster. */
+const LIFTS = [0, 2, 1, -2, 3, -1, -4, 4, -3, 5];
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -351,6 +354,20 @@ class SoundEngine {
     this.noise({ f: 700, to: 200, dur: 0.1, gain: heavy ? 0.26 : 0.13 });
   }
 
+  /** A bullet in a wooden crate. */
+  knock() {
+    if (!this.gate('knock', 80)) return;
+    this.tone({ type: 'triangle', f: 330 + Math.random() * 60, to: 210, dur: 0.05, gain: 0.14 });
+    this.noise({ f: 1100, to: 500, dur: 0.035, gain: 0.1 });
+  }
+
+  /** The crate gives in. */
+  smash() {
+    if (!this.gate('smash', 60)) return;
+    [420, 310, 240, 180].forEach((f, i) => this.tone({ type: 'triangle', f, to: f * 0.6, at: i * 0.028, dur: 0.07, gain: 0.16 }));
+    this.noise({ f: 1900, to: 500, dur: 0.16, gain: 0.2 });
+  }
+
   heroHit(freeze: boolean) {
     if (freeze) {
       this.chime([2093, 1760, 1397, 1047], 0.045, 0.09);
@@ -548,10 +565,10 @@ class SoundEngine {
 
   // ---- the band
 
-  /** Picks the tune for a sector; boss stages play it faster with brass on top. */
-  setScene(sector: number, world2: boolean, boss: boolean) {
+  /** Picks the tune for a sector, in the key and tempo of its world; bosses play it faster with brass on top. */
+  setScene(sector: number, world: number, boss: boolean) {
     this.tune = TUNES[(Math.max(1, sector) - 1) % TUNES.length];
-    this.lift = world2 ? 2 : 0;
+    this.lift = LIFTS[(world - 1) % LIFTS.length];
     this.fight = boss;
   }
 

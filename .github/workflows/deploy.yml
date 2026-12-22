@@ -36,6 +36,8 @@ jobs:
       # "install" and not "ci", so that it still works when package.json was edited without the lock file.
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+      - name: Check all 1,000 levels
+        run: npm run check:levels
       - name: Build
         run: npm run build
       - name: Set up Pages

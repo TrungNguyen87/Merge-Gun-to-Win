@@ -559,12 +559,21 @@ export function bossModel(d: BiomeDef): Model {
     alt: lift(d.villainSecondary, 0.18),
     accent: d.bossAccent,
     eye: d.villainVisor,
-    metal: d.stageStart > 100 ? '#d8a33a' : '#8791ad',
-    world2: d.stageStart > 100,
+    metal: d.alt ? '#d8a33a' : '#8791ad',
+    world2: d.alt,
   });
   const m = b.done();
   cache.set(d.stageStart, m);
   return m;
+}
+
+/** Frees the bosses of sectors the squad has left behind. */
+export function forgetBosses(keepStageStart: number) {
+  for (const [start, m] of cache) {
+    if (start === keepStageStart) continue;
+    m.geo.dispose();
+    cache.delete(start);
+  }
 }
 
 export interface BossPose {

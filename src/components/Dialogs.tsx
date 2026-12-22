@@ -2,10 +2,14 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { FORMATION } from '../game/combat';
-import { MAX_CAMPAIGN_STAGE, formatDuration, formatNumber, getNextRebirthStage, getRebirthDamageMultiplier, getRebirthGemReward, getRebirthGoldMultiplier } from '../game/data';
+import { formatDuration, formatNumber, getNextRebirthStage, getRebirthDamageMultiplier, getRebirthGemReward, getRebirthGoldMultiplier } from '../game/data';
 import type { GameEngine } from '../game/engine';
 import { HEROES } from '../game/squad';
+import { countStars, readStars } from '../game/storage';
 import type { GameSnapshot, OfflineEarningsInfo } from '../game/types';
+import { LAST_LEVEL, WORLDS, WORLD_SIZE, getBiomeForStage } from '../game/worlds';
+import { getLevel } from '../levels/campaign';
+import { Goals, LevelStory, LevelStrip, calm } from './Atlas';
 import { Coin, Gem, Supply } from './icons';
 import { Sheet, Thumb, vars } from './ui';
 
@@ -34,14 +38,23 @@ const KEYS: Array<[string, string]> = [
 
 export function PauseSheet({ snapshot: s, engine }: { snapshot: GameSnapshot; engine: GameEngine }) {
   const [asking, setAsking] = useState(false);
+  const level = getLevel(s.stage);
   return (
     <Sheet title="Paused" onClose={() => engine.resume()}>
       <div className="flex flex-col gap-3 overflow-y-auto p-4">
         <button type="button" className="btn btn-yellow h-12 shrink-0 text-[24px]" onClick={() => engine.resume()} data-first>
           Back to the fight
         </button>
+        <section className="level is-framed" aria-label={`Level ${s.stage}`} style={vars({ '--c': s.biome.accentColor })}>
+          <LevelStrip level={level} />
+          <h3>
+            {s.stage}. {level.name}
+          </h3>
+          <LevelStory level={level} />
+          <Goals level={s.stage} bits={readStars(s.stars, s.stage)} />
+        </section>
         <div className="grid grid-cols-3 gap-2">
-          <Stat label="Best stage">{s.maxStageReached}</Stat>
+          <Stat label="Best level">{s.bestStage}</Stat>
           <Stat label="Best gun">Tier {s.highestTierMerged}</Stat>
           <Stat label="Best combo">{s.bestCombo}</Stat>
           <Stat label="Villains beaten">{formatNumber(s.totalKills)}</Stat>
@@ -56,7 +69,7 @@ export function PauseSheet({ snapshot: s, engine }: { snapshot: GameSnapshot; en
             Music
           </Toggle>
           <Toggle on={s.autoAdvance} onChange={() => engine.toggleAutoAdvance()}>
-            Advance to the next stage by itself
+            Advance to the next level by itself
           </Toggle>
         </div>
         <dl className="keys">
@@ -69,7 +82,7 @@ export function PauseSheet({ snapshot: s, engine }: { snapshot: GameSnapshot; en
         </dl>
         {asking ? (
           <div className="flex flex-col gap-2 border-t-[3px] border-ink pt-3">
-            <p className="text-[15px] font-semibold">Erase everything? Stages, guns, gems and rebirths are gone for good.</p>
+            <p className="text-[15px] font-semibold">Erase everything? Levels, stars, guns, gems and rebirths are gone for good.</p>
             <div className="flex gap-2">
               <button type="button" className="btn btn-red h-10 flex-1 text-lg" onClick={() => engine.resetAllProgress()}>
                 Erase it all
@@ -107,11 +120,10 @@ export function RebirthSheet({ snapshot: s, onClose, onRebirth }: { snapshot: Ga
     ['Damage', times(getRebirthDamageMultiplier(s.rebirthCount)), times(getRebirthDamageMultiplier(next))],
     ['Gold', times(getRebirthGoldMultiplier(s.rebirthCount)), times(getRebirthGoldMultiplier(next))],
   ];
-  const label = goal > MAX_CAMPAIGN_STAGE && goal <= MAX_CAMPAIGN_STAGE * 2 ? `World 2 stage ${goal - MAX_CAMPAIGN_STAGE}` : `stage ${goal}`;
   return (
     <Sheet title={`Rebirth ${next}`} tone="#b79bff" onClose={onClose}>
       <div className="flex flex-col gap-3 overflow-y-auto p-4">
-        <p className="text-[16px] leading-snug">Start again from stage 1, permanently stronger.</p>
+        <p className="text-[16px] leading-snug">Start again from level 1, permanently stronger.</p>
         <div className="flex flex-col gap-2">
           {rows.map(([name, now, then]) => (
             <div key={name} className="flex items-baseline gap-3 border-b-2 border-ink/20 pb-1">
@@ -128,10 +140,10 @@ export function RebirthSheet({ snapshot: s, onClose, onRebirth }: { snapshot: Ga
         </div>
         <div className="text-[15px] leading-snug">
           <p>
-            <strong>You keep</strong> gems, gem upgrades, heroes, special moves, World 2 and shop packs.
+            <strong>You keep</strong> gems, gem upgrades, heroes, special moves, stars and shop packs.
           </p>
           <p className="mt-1">
-            <strong>You lose</strong> your stage, gold, guns and gold upgrades.
+            <strong>You lose</strong> your level, gold, guns and gold upgrades.
           </p>
         </div>
         {s.rebirthUnlocked ? (
@@ -139,7 +151,7 @@ export function RebirthSheet({ snapshot: s, onClose, onRebirth }: { snapshot: Ga
             <button type="button" className="btn btn-violet h-12 text-[24px]" onClick={onRebirth}>
               Rebirth now
             </button>
-            <p className="text-[14px]">The one after this opens at stage {getNextRebirthStage(next)}.</p>
+            <p className="text-[14px]">The one after this opens at level {getNextRebirthStage(next)}.</p>
           </>
         ) : (
           <div>
@@ -149,7 +161,7 @@ export function RebirthSheet({ snapshot: s, onClose, onRebirth }: { snapshot: Ga
                 {s.maxStageReached} / {goal}
               </span>
             </div>
-            <p className="mt-2 text-[15px]">Opens when you reach {label}.</p>
+            <p className="mt-2 text-[15px]">Opens when you reach level {goal}.</p>
           </div>
         )}
       </div>
@@ -181,10 +193,15 @@ export function OfflineSheet({ info, onClaim }: { info: OfflineEarningsInfo; onC
 
 // ---------------------------------------------------------------- victory
 
+/** The last page of a world. */
 export function VictorySheet({ snapshot: s, engine }: { snapshot: GameSnapshot; engine: GameEngine }) {
-  const first = s.victoryMilestone === 'world1';
+  const id = s.victoryWorld ?? 1;
+  const end = id * WORLD_SIZE;
+  const world = WORLDS[id - 1];
+  const next = WORLDS[id];
+  const boss = calm(getBiomeForStage(end).bossName).replace(/^The /, '');
   return (
-    <Sheet title={first ? 'World 1 is safe!' : 'Every villain beaten!'} className="max-w-lg">
+    <Sheet title={next ? `${world.name} is safe!` : `All ${LAST_LEVEL.toLocaleString('en')} levels clear!`} className="max-w-lg" tone={world.color}>
       <div className="flex flex-col gap-4 overflow-y-auto p-4">
         <div className="dots flex justify-center overflow-hidden border-[3px] border-ink bg-[#8fe0f7]" style={vars({ '--dots': '#46c3ee', '--dots-h': '100%' })}>
           {FORMATION.map((i) => s.squad[i]).map((id) => (
@@ -192,21 +209,23 @@ export function VictorySheet({ snapshot: s, engine }: { snapshot: GameSnapshot; 
           ))}
         </div>
         <p className="text-[16px] leading-snug">
-          {first
-            ? `The Supreme Overlord is down and all ${MAX_CAMPAIGN_STAGE} stages are clear. But the sky just tore open: World 2 has ${MAX_CAMPAIGN_STAGE} more, with tougher bosses and bigger gem rewards.`
-            : 'The Omega Architect is down. You cleared all 200 stages across both worlds. Endless mode keeps going from here.'}
+          {next
+            ? `The ${boss} is down, and that was level ${end}. Next up is ${next.name}, with a hundred new levels. ${next.blurb}`
+            : `The ${boss} is down. Ten worlds, a hundred bosses, and nobody left to fight. Well, almost: the level engine never runs out, so endless mode keeps going from here.`}
         </p>
         <div className="grid grid-cols-3 gap-2">
+          <Stat label={`Stars in ${world.name}`}>
+            {countStars(s.stars, end - WORLD_SIZE + 1, end)}/{WORLD_SIZE * 3}
+          </Stat>
           <Stat label="Best gun">Tier {s.highestTierMerged}</Stat>
           <Stat label="Villains beaten">{formatNumber(s.totalKills)}</Stat>
-          <Stat label="Merges">{formatNumber(s.totalMerges)}</Stat>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
-          <button type="button" className="btn btn-yellow h-12 text-[22px] sm:flex-1" onClick={() => (first ? engine.enterWorld2() : engine.continueEndless())} data-first>
-            {first ? 'Enter World 2' : 'Keep going'}
+          <button type="button" className="btn btn-yellow h-12 text-[22px] sm:flex-1" onClick={() => engine.enterNextWorld()} data-first>
+            {next ? `On to ${next.name}` : 'Keep going'}
           </button>
           <button type="button" className="btn h-12 text-[22px] sm:flex-1" onClick={() => engine.replayCampaignFromStage1()}>
-            Replay World 1
+            Back to level 1
           </button>
         </div>
       </div>

@@ -160,3 +160,5 @@ export const Rebirth = icon(
     <path d={LOOP} stroke="#b79bff" strokeWidth="3.8" />
   </>
 );
+
+export const Star = icon(<path d="m16 2.6 4.1 8.6 9.4 1.3-6.9 6.5 1.7 9.4-8.3-4.6-8.3 4.6 1.7-9.4-6.9-6.5 9.4-1.3z" fill="currentColor" />);

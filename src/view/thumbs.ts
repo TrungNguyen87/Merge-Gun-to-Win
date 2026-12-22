@@ -3,15 +3,15 @@
  * photographed once on a small transparent canvas and cached as an image.
  */
 import * as THREE from 'three';
-import { BIOMES, WORLD_2_BIOMES } from '../game/data';
-import type { BiomeDef, VillainClass } from '../game/types';
+import type { VillainClass } from '../game/types';
+import { getBiomeForStage } from '../game/worlds';
 import { bossModel, poseBoss } from './bosses';
 import { gunModel } from './guns';
 import { HeroActor } from './heroes';
 import { Rig, light } from './kit';
 import { poseVillain, villainModel } from './villains';
 
-/** What to photograph. Sectors are named by the stage they start at. */
+/** What to photograph. Sectors are named by the level they start at. */
 export type ThumbSpec =
   | { kind: 'gun'; tier: number }
   | { kind: 'hero'; index: number; tier: number }
@@ -135,8 +135,6 @@ function getBooth(): Booth | null {
   return booth;
 }
 
-const sectorOf = (start: number): BiomeDef => [...BIOMES, ...WORLD_2_BIOMES].find((b) => b.stageStart === start) ?? BIOMES[0];
-
 function photograph(spec: ThumbSpec): string {
   const studio = getBooth();
   if (!studio) return '';
@@ -163,7 +161,7 @@ function photograph(spec: ThumbSpec): string {
     studio.scene.add(rig.group);
     url = studio.shoot([rig], size);
   } else if (spec.kind === 'villain') {
-    rig = new Rig(villainModel(sectorOf(spec.sector), spec.cls), { shadow: false });
+    rig = new Rig(villainModel(getBiomeForStage(spec.sector), spec.cls), { shadow: false });
     // Snipers are pictured on one knee, with the whole rifle in view.
     const kneels = spec.cls === 'sniper';
     const pose = { x: 0, y: 0, z: 0, yaw: kneels ? 0.85 : 0.3, stride: 1.1, speed: kneels ? 0 : 0.9, flash: 0, squash: 0, strike: 0, frozen: false, spawn: 1, shieldUp: true, scale: 1 };
@@ -171,7 +169,7 @@ function photograph(spec: ThumbSpec): string {
     studio.scene.add(rig.group);
     url = studio.shoot([rig], size);
   } else {
-    const sector = sectorOf(spec.sector);
+    const sector = getBiomeForStage(spec.sector);
     rig = new Rig(bossModel(sector), { shadow: false });
     const pose = { x: 0, y: 0, z: 0, yaw: 0.24, stride: 0, speed: 0, move: 'idle' as const, k: 0, flash: 0, squash: 0, rage: false, frozen: false, vanish: 0 };
     poseBoss(rig, sector.headgear, pose, 1.2, 0.1);

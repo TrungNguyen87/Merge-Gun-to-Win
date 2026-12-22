@@ -153,7 +153,7 @@ const GROUND_LEN = GROUND_NEAR - SKY_Z;
 export class Environment {
   readonly group = new THREE.Group();
   readonly palette: Palette;
-  private readonly grade = new Grade(this.def.world);
+  private readonly grade: Grade;
   private mono = { value: 0 };
   private mist = { value: 0 };
   private scroll = { value: 0 };
@@ -169,7 +169,8 @@ export class Environment {
   constructor(readonly def: BiomeDef) {
     const set = SETS[def.headgear];
     // Everything is painted in the sector's own colours and then graded for the world it lies in.
-    const { grade } = this;
+    const grade = new Grade(def.world);
+    this.grade = grade;
     const p = set.palette(def.alt);
     this.palette = grade.palette(p);
 

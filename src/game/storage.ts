@@ -1,4 +1,4 @@
-import { GRID_SIZE, MAX_OFFLINE_SECONDS, getSupplyGoldPerSec } from './data';
+import { GRID_SIZE, MAX_OFFLINE_SECONDS, REBIRTH_UNLOCK_STAGE, STAR, getSupplyGoldPerSec } from './data';
 import { FIRST_SQUAD, RECRUITS, checkSquad, recruitsBy } from './squad';
 import { GunItem, OfflineEarningsInfo, SaveData, TipId, VillainClass } from './types';
 import { LAST_LEVEL } from './worlds';
@@ -115,6 +115,10 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
     const signedUp = Math.floor(Number(parsed.joined ?? (Number(parsed.rebirthCount) > 0 ? RECRUITS.length : 0))) || 0;
     const joined = Math.max(recruitsBy(maxStageReached), Math.min(RECRUITS.length, signedUp));
 
+    // Every rebirth proves how far the run before it must have come.
+    const rebirthCount = Math.max(0, Math.floor(Number(parsed.rebirthCount) || 0));
+    const bestStage = Math.max(maxStageReached, rebirthCount * REBIRTH_UNLOCK_STAGE, Math.floor(Number(parsed.bestStage)) || 1);
+
     const data: SaveData = {
       version: SAVE_VERSION,
       gold: Math.max(0, Number.isFinite(parsed.gold) ? Number(parsed.gold) : base.gold),
@@ -130,8 +134,9 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
       music: typeof parsed.music === 'boolean' ? parsed.music : true,
       // Endless used to begin after level 200, which is now the way to World 3.
       endlessMode: parsed.endlessMode === true && maxStageReached > LAST_LEVEL,
-      bestStage: Math.max(maxStageReached, Math.floor(Number(parsed.bestStage)) || 1),
-      stars: typeof parsed.stars === 'string' && /^[0-7]*$/.test(parsed.stars) ? parsed.stars.slice(0, LAST_LEVEL) : '',
+      bestStage,
+      // Runs from before the stars get one for every level they have beaten.
+      stars: typeof parsed.stars === 'string' && /^[0-7]*$/.test(parsed.stars) ? parsed.stars.slice(0, LAST_LEVEL) : String(STAR.done).repeat(Math.min(LAST_LEVEL, bestStage - 1)),
       premiumPackOwned: typeof parsed.premiumPackOwned === 'boolean' ? parsed.premiumPackOwned : false,
       speed3xOwned: typeof parsed.speed3xOwned === 'boolean' ? parsed.speed3xOwned : false,
       gameSpeed:
@@ -140,7 +145,7 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
           : parsed.gameSpeed === 3 && parsed.speed3xOwned
             ? 3
             : 1,
-      rebirthCount: Math.max(0, Math.floor(Number(parsed.rebirthCount) || 0)),
+      rebirthCount,
       totalKills: Math.max(0, Math.floor(Number(parsed.totalKills) || 0)),
       totalMerges: Math.max(0, Math.floor(Number(parsed.totalMerges) || 0)),
       bossesBeaten: Math.max(0, Math.floor(Number(parsed.bossesBeaten) || Math.floor((maxStageReached - 1) / 10))),

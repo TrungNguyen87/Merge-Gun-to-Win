@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Relative links, so that the build also runs from a sub-folder, as on GitHub Pages.
+    base: './',
     plugins: [
       react(),
       tailwindcss(),

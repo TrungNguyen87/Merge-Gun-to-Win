@@ -1,8 +1,18 @@
+/**
+ * The game around the fight: economy, merge grid, progression, saves and the main loop.
+ * Combat rules live in combat.ts, drawing lives behind the ArenaView interface.
+ */
+import { Combat } from './combat';
+import type { CombatEvent, Crate, SkillId } from './combat';
+import { RECRUITS, recruitsBy, rosterOf } from './squad';
+import { SKILLS, getStageTheme } from './combat';
 import {
   BOSS_TIMER_SECONDS,
   CRIT_MAX_LEVEL,
   GRID_SIZE,
   MAX_CAMPAIGN_STAGE,
+  MAX_OFFLINE_SECONDS,
+  SHOP,
   WORLD_2_MAX_STAGE,
   WORLD_2_UNLOCK_STAGE,
   formatNumber,
@@ -13,8 +23,7 @@ import {
   getCritMultiplier,
   getCritUpgradeCost,
   getDamageMultiplier,
-  getEnemyBaseHp,
-  getEnemyGoldValue,
+  getFortifyUpgradeCost,
   getGunStats,
   getMasteryUpgradeCost,
   getNextRebirthStage,
@@ -29,88 +38,618 @@ import {
   getWorldAndLocalStage,
   isBossStageNumber,
 } from './data';
-import { getTurretAnchor, renderArena } from './renderer';
 import { sound } from './sound';
-import { clearSave, createGunId, createInitialSave, loadSave, writeSave } from './storage';
-import {
-  EnemyEntity,
-  FloatingTextEntity,
+import { SKILL_STAGES, clearSave, createGunId, createInitialSave, loadSave, writeSave } from './storage';
+import type {
   GamePhase,
   GameSnapshot,
   GunItem,
   MergeBurstEvent,
   OfflineEarningsInfo,
-  ParticleEntity,
-  ProjectileEntity,
   SaveData,
   StageBannerInfo,
-  TurretVisual,
+  TipId,
+  UiCard,
+  UpgradeKind,
 } from './types';
 
-const MAX_PARTICLES = 180;
-const MAX_FLOATING_TEXTS = 40;
+export type PickTarget = { kind: 'lob' | 'weak' | 'crate' | 'hero' | 'foe'; id: number };
+
+/** What the engine needs from whoever draws the arena. */
+export interface ArenaView {
+  resize(): void;
+  /** Draws one frame. `dt` is wall-clock time, `simDt` how much game time went by. */
+  frame(dt: number, simDt: number, events: CombatEvent[]): void;
+  pick(clientX: number, clientY: number): PickTarget | null;
+  /** Road units the squad should move per dragged pixel. */
+  dragScale(): number;
+  ripple(clientX: number, clientY: number, hit: boolean): void;
+  dispose(): void;
+}
+
+/** Page-turn between sectors. The new scenery is built while it is closed. */
+export interface Curtain {
+  phase: 'close' | 'hold' | 'open';
+  /** 0..1 through the current phase */
+  t: number;
+  stage: number;
+}
+
+const CURTAIN_TIME = { close: 0.4, hold: 1.15, open: 0.45 };
+const STEP = 1 / 30;
 
 export class GameEngine {
-  private canvas: HTMLCanvasElement | null = null;
-  private ctx: CanvasRenderingContext2D | null = null;
+  readonly combat = new Combat();
+  phase: GamePhase = 'TITLE';
+  curtain: Curtain | null = null;
+
+  private view: ArenaView | null = null;
   private rafId: number | null = null;
   private lastFrameTime = 0;
-  private simTime = 0;
   private lastSnapshotAt = 0;
   private lastSaveAt = 0;
-  private width = 800;
-  private height = 500;
-  private dpr = 1;
+  private hiddenAt = 0;
 
-  private phase: GamePhase = 'TITLE';
-  private victoryMilestone: 'world1' | 'world2' | null = null;
   private save: SaveData;
-  private hasExistingSave = false;
-  private pendingOffline: OfflineEarningsInfo | null = null;
+  private hasExistingSave: boolean;
+  private pendingOffline: OfflineEarningsInfo | null;
+  private victoryMilestone: 'world1' | 'world2' | null = null;
 
-  private wave = 1;
-  private totalWaves = 3;
-  private waveCooldown = 0;
-  private pendingNextAction: 'none' | 'nextWave' | 'nextStage' = 'none';
-  private bossTimer = BOSS_TIMER_SECONDS;
-  private hitstopTimer = 0;
-  private shakeTimer = 0;
-  private shakeStrength = 0;
+  private next: { t: number; run: () => void } | null = null;
+  private onCurtainClosed: (() => void) | null = null;
+  private failStreak = 0;
+  private freeze = 0;
+  private slow = 0;
   private supplyAccum = 0;
+  private events: CombatEvent[] = [];
+
   private bannerId = 1;
   private stageBanner: StageBannerInfo | null = null;
   private stageBannerTimer = 0;
+  private cardId = 1;
+  private burstId = 1;
 
-  private enemies: EnemyEntity[] = [];
-  private projectiles: ProjectileEntity[] = [];
-  private particles: ParticleEntity[] = [];
-  private floatingTexts: FloatingTextEntity[] = [];
-  private tapRipples: Array<{ x: number; y: number; life: number; maxLife: number }> = [];
-  private turrets: TurretVisual[] = [];
-  private nextEntityId = 1;
-
-  private onSnapshot: (snapshot: GameSnapshot) => void;
-  private onMergeBurst: (event: MergeBurstEvent) => void;
-  private mergeBurstCounter = 1;
+  private pointers = new Map<number, { x: number; from: number; drag: boolean }>();
+  private keyDir = 0;
 
   constructor(
-    onSnapshot: (snapshot: GameSnapshot) => void,
-    onMergeBurst: (event: MergeBurstEvent) => void
+    private readonly onSnapshot: (snapshot: GameSnapshot) => void,
+    private readonly onMergeBurst: (event: MergeBurstEvent) => void,
+    private readonly onCard: (card: UiCard) => void = () => {}
   ) {
-    this.onSnapshot = onSnapshot;
-    this.onMergeBurst = onMergeBurst;
     const loaded = loadSave();
     this.save = loaded.data;
     this.hasExistingSave = loaded.hasExisting;
     this.pendingOffline = loaded.offline;
     sound.setMuted(this.save.muted);
-    this.syncTurretsWithGrid();
-    this.spawnDemoWave();
+    sound.setMusic(this.save.music);
+    this.combat.met = new Set(this.save.metVillains);
+    this.syncLoadout();
+    this.combat.biome = getBiomeForStage(this.save.stage);
+    this.combat.stage = this.save.stage;
   }
 
   hasSavedRun(): boolean {
     return this.hasExistingSave;
   }
+
+  get stage(): number {
+    return this.save.stage;
+  }
+
+  get highestTier(): number {
+    return this.save.highestTierMerged;
+  }
+
+  /** Guns in the hands of the squad, strongest first. */
+  get squadTiers(): number[] {
+    return this.combat.loadout.tiers;
+  }
+
+  // ---- view & loop
+
+  attachView(view: ArenaView) {
+    this.view = view;
+    view.resize();
+    if (this.rafId === null) {
+      this.lastFrameTime = performance.now();
+      this.rafId = requestAnimationFrame(this.loop);
+    }
+  }
+
+  detachView() {
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+    this.view?.dispose();
+    this.view = null;
+  }
+
+  resize() {
+    this.view?.resize();
+  }
+
+  private loop = (now: number) => {
+    this.rafId = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.12, Math.max(0.001, (now - this.lastFrameTime) / 1000));
+    this.lastFrameTime = now;
+    const simDt = this.advance(dt);
+    const events = this.events;
+    this.events = [];
+    this.view?.frame(dt, simDt, events);
+
+    if (this.phase === 'PLAYING' && now - this.lastSaveAt > 15000) {
+      this.persist();
+      this.lastSaveAt = now;
+    }
+    if (now - this.lastSnapshotAt > 100) this.emitSnapshot();
+  };
+
+  /** Moves the whole game forward by `dt` wall-clock seconds; returns the game time that passed. */
+  advance(dt: number): number {
+    this.tickCurtain(dt);
+    if (this.phase !== 'PLAYING') return this.phase === 'TITLE' ? dt : 0;
+
+    if (this.curtain && this.curtain.phase !== 'open') return 0;
+    if (this.stageBannerTimer > 0) {
+      this.stageBannerTimer -= dt;
+      if (this.stageBannerTimer <= 0) this.stageBanner = null;
+    }
+
+    if (this.freeze > 0) {
+      this.freeze -= dt;
+      return 0;
+    }
+    let time = dt * this.save.gameSpeed;
+    if (this.slow > 0) {
+      this.slow -= dt;
+      time = dt * 0.28;
+    }
+    let left = time;
+    while (left > 1e-6 && this.phase === 'PLAYING' && (!this.curtain || this.curtain.phase === 'open')) {
+      const step = Math.min(left, STEP);
+      this.step(step);
+      left -= step;
+    }
+    return time;
+  }
+
+  private step(dt: number) {
+    this.supplyAccum += this.supplyPerSec() * dt;
+    if (this.supplyAccum >= 1) {
+      const gain = Math.floor(this.supplyAccum);
+      this.save.gold += gain;
+      this.supplyAccum -= gain;
+    }
+    if (this.keyDir) this.combat.steer(this.combat.squadX + this.keyDir * 0.9);
+    this.combat.update(dt);
+    if (this.combat.goldOut) {
+      this.save.gold += this.combat.goldOut;
+      this.combat.goldOut = 0;
+    }
+    for (const e of this.combat.drain()) {
+      this.react(e);
+      this.events.push(e);
+    }
+    if (this.next) {
+      this.next.t -= dt;
+      if (this.next.t <= 0) {
+        const { run } = this.next;
+        this.next = null;
+        run();
+      }
+    }
+  }
+
+  private tickCurtain(dt: number) {
+    const c = this.curtain;
+    if (!c || this.phase === 'PAUSED') return;
+    c.t += dt / CURTAIN_TIME[c.phase];
+    if (c.t < 1) return;
+    if (c.phase === 'close') {
+      this.curtain = { phase: 'hold', t: 0, stage: c.stage };
+      const run = this.onCurtainClosed;
+      this.onCurtainClosed = null;
+      run?.();
+    } else if (c.phase === 'hold') this.curtain = { phase: 'open', t: 0, stage: c.stage };
+    else this.curtain = null;
+  }
+
+  /** Runs `then` behind a page turn. */
+  private turnPage(stage: number, then: () => void) {
+    this.next = null;
+    this.curtain = { phase: 'close', t: 0, stage };
+    this.onCurtainClosed = then;
+    sound.page();
+  }
+
+  // ---- reactions to the fight
+
+  private react(e: CombatEvent) {
+    switch (e.t) {
+      case 'shot':
+      case 'rail':
+      case 'arc':
+      case 'beam':
+        sound.shot(e.t === 'shot' ? e.style : e.t, e.tier);
+        break;
+      case 'hit':
+        if (e.shield) sound.clank();
+        else sound.hit(e.crit);
+        break;
+      case 'kill':
+        this.save.totalKills += 1;
+        if (e.combo > this.save.bestCombo) this.save.bestCombo = e.combo;
+        sound.kill(e.kind === 'boss' ? 'boss' : e.kind === 'elite' ? 'elite' : 'minion', e.combo);
+        if (e.kind === 'elite') this.freeze = 0.035;
+        break;
+      case 'bossDown':
+        this.save.bossesBeaten += 1;
+        this.freeze = 0.09;
+        this.slow = 0.75;
+        break;
+      case 'shieldBreak':
+        sound.shieldBreak();
+        break;
+      case 'blast':
+        sound.boom(e.fx === 'air' ? 1 : e.fx === 'bomb' ? 0.9 : 0.55, e.fx === 'void');
+        break;
+      case 'heal':
+        sound.heal();
+        break;
+      case 'wall':
+        sound.wall(e.amount > 5);
+        break;
+      case 'heroHit':
+        sound.heroHit(e.freeze);
+        break;
+      case 'thaw':
+        sound.thaw();
+        break;
+      case 'charge':
+        sound.charge();
+        break;
+      case 'panic':
+        sound.panic();
+        break;
+      case 'aim':
+        sound.aim();
+        break;
+      case 'land':
+        if (e.hazard.fx === 'snipe') sound.snipe();
+        else sound.boom(0.8, e.hazard.fx === 'ice');
+        break;
+      case 'dodge':
+        sound.dodge();
+        break;
+      case 'lobPop':
+        sound.pop();
+        break;
+      case 'lobLand':
+        sound.boom(0.45, false);
+        break;
+      case 'windup':
+        sound.windup(e.dur);
+        break;
+      case 'weakHit':
+        sound.weak(e.left);
+        this.dismissTip('weak');
+        break;
+      case 'stagger':
+        sound.stagger();
+        this.freeze = 0.08;
+        break;
+      case 'rage':
+        sound.bossAlert();
+        break;
+      case 'boss':
+        sound.bossAlert();
+        break;
+      case 'crate':
+        sound.crate();
+        break;
+      case 'crateOpen':
+        this.openCrate(e.crate);
+        break;
+      case 'skill':
+        sound.skill(e.id);
+        break;
+      case 'skillEnd':
+        if (e.id === 2) sound.thaw();
+        break;
+      case 'meet':
+        this.save.metVillains = [...this.combat.met];
+        if (e.cls !== 'grunt') this.card({ kind: 'villain', cls: e.cls, biome: this.combat.biome });
+        break;
+      case 'waveClear':
+        sound.waveClear();
+        break;
+      case 'stageClear':
+        this.onStageClear();
+        break;
+      case 'fail':
+        this.onFail(e.boss);
+        break;
+    }
+  }
+
+  private openCrate(c: Crate) {
+    const mult = getRebirthGoldMultiplier(this.save.rebirthCount);
+    const gold = Math.max(40, Math.floor(getStageClearRewards(this.save.stage).gold * 0.8 * mult));
+    if (c.kind === 'gems') {
+      const gems = 3 + Math.floor(getWorldAndLocalStage(this.save.stage).localStage / 25);
+      this.save.gems += gems;
+      c.label = `+${gems} gems`;
+    } else if (c.kind === 'gun') {
+      const slot = this.save.grid.findIndex((g) => !g);
+      const tier = this.shopTier() + 1;
+      if (slot >= 0) {
+        this.placeGun(slot, tier);
+        c.label = `Free T${tier} gun!`;
+      } else {
+        this.save.gold += gold;
+        c.label = `+${formatNumber(gold)} gold`;
+      }
+    } else if (c.kind === 'repair') {
+      c.label = 'Barricade fixed!';
+    } else {
+      this.save.gold += gold;
+      c.label = `+${formatNumber(gold)} gold`;
+    }
+    sound.crateOpen();
+  }
+
+  private onStageClear() {
+    const cleared = this.save.stage;
+    const base = getStageClearRewards(cleared);
+    const gold = Math.floor(base.gold * getRebirthGoldMultiplier(this.save.rebirthCount));
+    this.save.gold += gold;
+    this.save.gems += base.gems;
+    this.failStreak = 0;
+    sound.stageClear(isBossStageNumber(cleared));
+
+    const world2Locked = this.save.maxStageReached <= MAX_CAMPAIGN_STAGE;
+    if (cleared >= this.save.maxStageReached) this.save.maxStageReached = cleared + 1;
+
+    const { isWorld2, localStage } = getWorldAndLocalStage(cleared);
+    this.showBanner(
+      `${isWorld2 ? 'World 2 · ' : ''}Stage ${localStage} clear!`,
+      `+${formatNumber(gold)} gold · +${base.gems} gems`,
+      'emerald'
+    );
+
+    const milestone = cleared === MAX_CAMPAIGN_STAGE && world2Locked ? 'world1' : cleared === WORLD_2_MAX_STAGE && !this.save.endlessMode ? 'world2' : null;
+    if (milestone) {
+      this.next = {
+        t: 1.7,
+        run: () => {
+          this.victoryMilestone = milestone;
+          this.phase = 'VICTORY';
+          this.persist();
+          this.emitSnapshot();
+        },
+      };
+      this.persist();
+      return;
+    }
+
+    const following = this.save.autoAdvance ? cleared + 1 : cleared;
+    this.next = { t: isBossStageNumber(cleared) ? 1.7 : 0.95, run: () => this.goToStage(following) };
+    // Saved right away, so closing the tab during the celebration never costs a clear.
+    this.save.stage = following;
+    this.persist();
+    this.emitSnapshot();
+    this.checkUnlocks();
+  }
+
+  private onFail(boss: boolean) {
+    this.failStreak += 1;
+    sound.fail();
+    const stage = this.save.stage;
+    const { localStage } = getWorldAndLocalStage(stage);
+    // Losing to a boss, or twice in a row, drops the squad back one stage to earn its next upgrade.
+    const back = this.save.autoAdvance && localStage > 1 && (boss || this.failStreak > 1);
+    const target = back ? stage - 1 : stage;
+    if (back) this.failStreak = 0;
+    this.showBanner(
+      boss ? 'The boss got away!' : 'Overrun!',
+      back ? `Falling back to stage ${localStage - 1}. Merge up and try again` : 'You keep all your gold. Regroup!',
+      'rose'
+    );
+    this.save.stage = target;
+    this.next = { t: 1.9, run: () => this.goToStage(target) };
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  // ---- stage flow
+
+  private goToStage(stage: number) {
+    const swap = getBiomeForStage(stage) !== this.combat.biome;
+    if (swap) this.turnPage(stage, () => this.beginStage(stage));
+    else this.beginStage(stage);
+  }
+
+  private beginStage(stage: number) {
+    this.next = null;
+    this.save.stage = stage;
+    const boss = isBossStageNumber(stage);
+    this.syncLoadout();
+    this.combat.startStage(stage, boss ? 2.2 : 0.95);
+    sound.setScene(getBiomeForStage(stage).id, stage > MAX_CAMPAIGN_STAGE, boss);
+    const { localStage, isWorld2 } = getWorldAndLocalStage(stage);
+    if (boss) {
+      this.stageBanner = null;
+      this.card({ kind: 'boss', biome: getBiomeForStage(stage) });
+    } else if (this.failStreak === 0) {
+      this.showBanner(`${isWorld2 ? 'World 2 · ' : ''}Stage ${localStage}`, getStageTheme(stage).title, 'sky');
+    }
+    this.emitSnapshot();
+  }
+
+  /** Turns the cover page. The fight begins, and the layout changes, while the page is closed. */
+  startGame(newRun = false) {
+    if (this.phase !== 'TITLE' || this.curtain) return;
+    sound.unlock();
+    if (newRun) this.resetSave();
+    this.turnPage(this.save.stage, () => {
+      this.phase = 'PLAYING';
+      this.beginStage(this.save.stage);
+    });
+    this.emitSnapshot();
+  }
+
+  private resetSave() {
+    clearSave();
+    const { muted, music } = this.save;
+    this.save = { ...createInitialSave(), muted, music };
+    this.hasExistingSave = false;
+    this.pendingOffline = null;
+    this.victoryMilestone = null;
+    this.failStreak = 0;
+    this.combat.met = new Set();
+    this.combat.clearRoad();
+    this.combat.crates = [];
+    this.syncLoadout();
+    this.persist();
+  }
+
+  pause() {
+    if (this.phase !== 'PLAYING') return;
+    this.phase = 'PAUSED';
+    this.pointers.clear();
+    this.keyDir = 0;
+    this.combat.releaseSteer();
+    sound.duck(true);
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  resume() {
+    if (this.phase !== 'PAUSED') return;
+    this.phase = 'PLAYING';
+    this.lastFrameTime = performance.now();
+    sound.duck(false);
+    this.emitSnapshot();
+  }
+
+  enterWorld2() {
+    this.victoryMilestone = null;
+    this.phase = 'PLAYING';
+    this.save.maxStageReached = Math.max(this.save.maxStageReached, WORLD_2_UNLOCK_STAGE);
+    this.save.stage = WORLD_2_UNLOCK_STAGE;
+    this.goToStage(WORLD_2_UNLOCK_STAGE);
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  continueEndless() {
+    this.victoryMilestone = null;
+    this.save.endlessMode = true;
+    this.phase = 'PLAYING';
+    this.save.stage += 1;
+    this.goToStage(this.save.stage);
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  replayCampaignFromStage1() {
+    this.victoryMilestone = null;
+    this.phase = 'PLAYING';
+    this.save.stage = 1;
+    this.goToStage(1);
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  performRebirth(): boolean {
+    sound.unlock();
+    const s = this.save;
+    if (s.maxStageReached < getNextRebirthStage(s.rebirthCount)) {
+      sound.error();
+      return false;
+    }
+    const gems = getRebirthGemReward(s.maxStageReached);
+    const starter = 1 + s.upgrades.startTierLevel;
+    s.rebirthCount += 1;
+    s.gems += gems;
+    s.gold = 160;
+    s.buyCount = 0;
+    s.runTier = starter;
+    s.stage = 1;
+    s.maxStageReached = s.maxStageReached >= WORLD_2_UNLOCK_STAGE ? WORLD_2_UNLOCK_STAGE : 1;
+    s.upgrades.masteryLevel = 0;
+    s.upgrades.supplyLevel = 0;
+    s.upgrades.fortifyLevel = 0;
+    s.grid = Array<GunItem | null>(GRID_SIZE).fill(null);
+    s.grid[0] = { id: createGunId(), tier: starter };
+    s.grid[1] = { id: createGunId(), tier: starter };
+    s.highestTierMerged = Math.max(s.highestTierMerged, starter);
+
+    this.victoryMilestone = null;
+    this.failStreak = 0;
+    this.phase = 'PLAYING';
+    this.syncLoadout();
+    this.turnPage(1, () => {
+      this.beginStage(1);
+      this.showBanner(
+        `Rebirth #${s.rebirthCount}!`,
+        `${getRebirthDamageMultiplier(s.rebirthCount)}× damage · ${formatMult(getRebirthGoldMultiplier(s.rebirthCount))}× gold · +${formatNumber(gems)} gems`,
+        'amber'
+      );
+    });
+    sound.stageClear(true);
+    this.persist();
+    this.emitSnapshot();
+    return true;
+  }
+
+  resetAllProgress() {
+    this.resetSave();
+    this.phase = 'PLAYING';
+    sound.duck(false);
+    this.turnPage(1, () => this.beginStage(1));
+    this.emitSnapshot();
+  }
+
+  jumpToStage(targetStage: number) {
+    if (this.phase === 'TITLE') return;
+    const stage = Math.max(1, Math.min(this.save.maxStageReached, Math.floor(targetStage)));
+    this.save.stage = stage;
+    this.failStreak = 0;
+    if (this.phase === 'PAUSED' || this.phase === 'VICTORY') {
+      this.phase = 'PLAYING';
+      sound.duck(false);
+    }
+    this.victoryMilestone = null;
+    this.turnPage(stage, () => this.beginStage(stage));
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  toggleMute() {
+    this.save.muted = !this.save.muted;
+    sound.setMuted(this.save.muted);
+    if (!this.save.muted) sound.unlock();
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  toggleMusic() {
+    this.save.music = !this.save.music;
+    sound.unlock();
+    sound.setMusic(this.save.music);
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  toggleAutoAdvance() {
+    this.save.autoAdvance = !this.save.autoAdvance;
+    sound.click();
+    this.persist();
+    this.emitSnapshot();
+  }
+
+  // ---- offline earnings
 
   getPendingOffline(): OfflineEarningsInfo | null {
     return this.pendingOffline;
@@ -121,236 +660,43 @@ export class GameEngine {
     const amount = this.pendingOffline.goldEarned;
     this.save.gold += amount;
     this.pendingOffline = null;
-    sound.playStageClear();
-    this.showBanner(`+${formatNumber(amount)} Gold`, 'Supply line offline haul collected', 'amber');
+    sound.crateOpen();
+    this.showBanner(`+${formatNumber(amount)} gold`, 'The supply line kept rolling', 'amber');
     this.persist();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
   }
 
-  attachCanvas(canvas: HTMLCanvasElement) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d');
-    this.resize();
-    if (!this.rafId) {
-      this.lastFrameTime = performance.now();
-      this.rafId = requestAnimationFrame(this.loop);
-    }
-  }
-
-  detachCanvas() {
-    if (this.rafId) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
-    this.canvas = null;
-    this.ctx = null;
-  }
-
-  resize() {
-    if (!this.canvas) return;
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    this.width = rect.width;
-    this.height = rect.height;
-    this.canvas.width = Math.floor(rect.width * this.dpr);
-    this.canvas.height = Math.floor(rect.height * this.dpr);
-    if (this.ctx) {
-      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    }
-  }
-
-  startGame(newRun = false) {
-    sound.unlock();
-    if (newRun) {
-      clearSave();
-      this.save = createInitialSave();
-      this.hasExistingSave = false;
-      this.pendingOffline = null;
+  /** The tab went to sleep: browsers stop the loop, so credit the supply line on return. */
+  setHidden(hidden: boolean): OfflineEarningsInfo | null {
+    if (hidden) {
+      this.hiddenAt = Date.now();
+      this.pointers.clear();
+      this.keyDir = 0;
+      this.combat.releaseSteer();
+      sound.duck(true);
       this.persist();
+      return null;
     }
-    this.phase = 'PLAYING';
-    this.projectiles = [];
-    this.particles = [];
-    this.floatingTexts = [];
-    this.syncTurretsWithGrid();
-    this.startStage(this.save.stage, false);
-    this.emitSnapshot(true);
+    sound.duck(this.phase === 'PAUSED');
+    this.lastFrameTime = performance.now();
+    const elapsedSeconds = this.hiddenAt ? Math.min(MAX_OFFLINE_SECONDS, Math.floor((Date.now() - this.hiddenAt) / 1000)) : 0;
+    this.hiddenAt = 0;
+    if (elapsedSeconds < 60 || this.phase === 'TITLE' || this.pendingOffline) return null;
+    const supplyPerSec = this.supplyPerSec();
+    this.pendingOffline = { elapsedSeconds, supplyPerSec, goldEarned: Math.floor(elapsedSeconds * supplyPerSec) };
+    return this.pendingOffline;
   }
 
-  pause() {
-    if (this.phase === 'PLAYING') {
-      this.phase = 'PAUSED';
-      this.persist();
-      this.emitSnapshot(true);
-    }
-  }
+  // ---- merge grid
 
-  resume() {
-    if (this.phase === 'PAUSED') {
-      this.phase = 'PLAYING';
-      this.lastFrameTime = performance.now();
-      this.emitSnapshot(true);
-    }
-  }
-
-  enterWorld2() {
-    this.victoryMilestone = null;
-    this.phase = 'PLAYING';
-    if (this.save.maxStageReached < WORLD_2_UNLOCK_STAGE) {
-      this.save.maxStageReached = WORLD_2_UNLOCK_STAGE;
-    }
-    this.startStage(WORLD_2_UNLOCK_STAGE, true);
-    this.showBanner('World 2 Unlocked!', 'Stage 1–100 · New Villains & Bosses', 'amber');
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  continueEndless() {
-    this.victoryMilestone = null;
-    this.save.endlessMode = true;
-    this.phase = 'PLAYING';
-    this.startStage(this.save.stage + 1, true);
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  replayCampaignFromStage1() {
-    this.victoryMilestone = null;
-    this.phase = 'PLAYING';
-    this.startStage(1, false);
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  performRebirth(): boolean {
-    sound.unlock();
-    const nextRebirthStage = getNextRebirthStage(this.save.rebirthCount);
-    const unlocked = this.save.maxStageReached >= nextRebirthStage;
-    if (!unlocked) {
-      sound.playError();
-      return false;
-    }
-
-    const gemReward = getRebirthGemReward(this.save.maxStageReached);
-    const keepWorld2 = this.save.maxStageReached >= WORLD_2_UNLOCK_STAGE;
-    const starterTier = getBuyTier(this.save.upgrades);
-
-    this.save.rebirthCount += 1;
-    this.save.gems += gemReward;
-    this.save.gold = 160;
-    this.save.buyCount = 0;
-    this.save.stage = 1;
-    this.save.maxStageReached = keepWorld2 ? WORLD_2_UNLOCK_STAGE : 1;
-    this.save.upgrades.masteryLevel = 0;
-    this.save.upgrades.supplyLevel = 0;
-
-    // Reset grid to two starter guns at player's upgraded Starting Gun Tier
-    const newGrid: Array<GunItem | null> = Array(GRID_SIZE).fill(null);
-    newGrid[0] = { id: createGunId(), tier: starterTier };
-    newGrid[1] = { id: createGunId(), tier: starterTier };
-    this.save.grid = newGrid;
-    if (starterTier > this.save.highestTierMerged) {
-      this.save.highestTierMerged = starterTier;
-    }
-
-    this.victoryMilestone = null;
-    this.projectiles = [];
-    this.particles = [];
-    this.floatingTexts = [];
-    this.syncTurretsWithGrid();
-    this.phase = 'PLAYING';
-    this.startStage(1, false);
-    sound.playStageClear();
-    this.showBanner(
-      `Rebirth #${this.save.rebirthCount}!`,
-      `+${formatNumber(gemReward)} Gems · ${getRebirthDamageMultiplier(this.save.rebirthCount)}× DMG · ${getRebirthGoldMultiplier(this.save.rebirthCount).toFixed(2).replace(/\.00$/, '')}× Gold`,
-      'sky'
-    );
-    this.persist();
-    this.emitSnapshot(true);
-    return true;
-  }
-
-  resetAllProgress() {
-    clearSave();
-    this.save = createInitialSave();
-    this.hasExistingSave = false;
-    this.pendingOffline = null;
-    this.victoryMilestone = null;
-    this.projectiles = [];
-    this.particles = [];
-    this.floatingTexts = [];
-    this.syncTurretsWithGrid();
-    this.phase = 'PLAYING';
-    this.startStage(1, false);
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  toggleMute() {
-    this.save.muted = !this.save.muted;
-    sound.setMuted(this.save.muted);
-    if (!this.save.muted) sound.unlock();
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  toggleAutoAdvance() {
-    this.save.autoAdvance = !this.save.autoAdvance;
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  jumpToStage(targetStage: number) {
-    const safe = Math.max(1, Math.min(this.save.maxStageReached, Math.floor(targetStage)));
-    this.save.stage = safe;
-    this.projectiles = [];
-    this.startStage(safe, false);
-    if (this.phase === 'PAUSED' || this.phase === 'VICTORY') {
-      this.phase = 'PLAYING';
-    }
-    this.persist();
-    this.emitSnapshot(true);
-  }
-
-  private getActiveSlotIndices(): number[] {
+  private activeSlots(): number[] {
     const filled: Array<{ index: number; tier: number }> = [];
-    for (let i = 0; i < GRID_SIZE; i++) {
-      const gun = this.save.grid[i];
-      if (gun) filled.push({ index: i, tier: gun.tier });
-    }
-    filled.sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : a.index - b.index));
+    this.save.grid.forEach((g, index) => g && filled.push({ index, tier: g.tier }));
+    filled.sort((a, b) => b.tier - a.tier || a.index - b.index);
     return filled.slice(0, 5).map((f) => f.index);
   }
 
-  private syncTurretsWithGrid() {
-    const topSlots = this.getActiveSlotIndices();
-    const prevBySlot = new Map<number, TurretVisual>();
-    for (const t of this.turrets) prevBySlot.set(t.gridSlot, t);
-
-    this.turrets = topSlots.map((slotIndex, lane) => {
-      const gun = this.save.grid[slotIndex]!;
-      const prev = prevBySlot.get(slotIndex);
-      if (prev && prev.tier === gun.tier) {
-        return { ...prev, lane };
-      }
-      return {
-        lane,
-        gridSlot: slotIndex,
-        tier: gun.tier,
-        angle: 0,
-        recoil: 0,
-        muzzleFlash: 0,
-        cooldown: Math.random() * 0.25,
-        burstRemaining: 0,
-        burstTimer: 0,
-        targetId: null,
-      };
-    });
-  }
-
-  private computeDamageMultiplier(): number {
+  private damageMultiplier(): number {
     return (
       getDamageMultiplier(this.save.upgrades) *
       (this.save.premiumPackOwned ? 2 : 1) *
@@ -358,695 +704,374 @@ export class GameEngine {
     );
   }
 
-  private computeTotalDps(): number {
-    const dmgMult = this.computeDamageMultiplier();
-    const critChance = getCritChance(this.save.upgrades);
-    const critMult = getCritMultiplier(this.save.upgrades);
-    const avgCritFactor = 1 + critChance * (critMult - 1);
-    let total = 0;
-    for (const slotIdx of this.getActiveSlotIndices()) {
-      const gun = this.save.grid[slotIdx];
-      if (gun) {
-        total += getGunStats(gun.tier).dps * dmgMult * avgCritFactor;
-      }
-    }
-    return total;
+  private supplyPerSec(): number {
+    return Math.floor(getSupplyGoldPerSec(this.save.upgrades, this.save.stage) * getRebirthGoldMultiplier(this.save.rebirthCount));
   }
 
-  private computeTapDamage(): number {
-    const dps = this.computeTotalDps();
-    return Math.max(8, Math.round(dps * 0.22));
+  private shopTier(): number {
+    return getBuyTier(this.save.upgrades, this.save.runTier);
   }
 
-  // ---- Grid Operations ----
+  /** Applies a change that may improve the shop's stock, forgiving part of the price climb if it did. */
+  private withShop(change: () => void) {
+    const before = this.shopTier();
+    change();
+    const gained = this.shopTier() - before;
+    if (gained > 0) this.save.buyCount = Math.floor(this.save.buyCount * SHOP.relief ** gained);
+  }
 
-  buyGun(): boolean {
-    sound.unlock();
-    const emptyIdx = this.save.grid.findIndex((s) => s === null);
-    if (emptyIdx === -1) {
-      sound.playError();
-      this.showBanner('Grid Full', 'Merge or sell a weapon to free a slot', 'rose');
-      this.emitSnapshot(true);
+  /** Hands the current guns and upgrades to the squad. */
+  private syncLoadout() {
+    const s = this.save;
+    const slots = this.activeSlots();
+    while (s.recruits < slots.length) {
+      s.recruits += 1;
+      this.card({ kind: 'hero', index: s.squad[s.recruits - 1], bench: false });
+      sound.join();
+    }
+    this.combat.setLoadout({
+      tiers: slots.map((i) => s.grid[i]!.tier),
+      damage: this.damageMultiplier(),
+      critChance: getCritChance(s.upgrades),
+      critMult: getCritMultiplier(s.upgrades),
+      goldMult: getRebirthGoldMultiplier(s.rebirthCount),
+      fortify: s.upgrades.fortifyLevel,
+      skills: s.skills,
+      recruits: s.recruits,
+      squad: [...s.squad],
+    });
+  }
+
+  /** Two heroes trade places, within the line-up or between line-up and bench. */
+  swapHeroes(a: number, b: number): boolean {
+    const { squad, recruits, joined } = this.save;
+    const [atA, atB] = [squad.indexOf(a), squad.indexOf(b)];
+    const free = (id: number, at: number) => (at >= 0 ? at < recruits : rosterOf(joined).includes(id));
+    if (a === b || (atA < 0 && atB < 0) || !free(a, atA) || !free(b, atB)) {
+      sound.error();
       return false;
     }
-    const cost = getBuyCost(this.save.upgrades, this.save.buyCount);
-    if (this.save.gold < cost) {
-      sound.playError();
-      return false;
-    }
-    const tier = getBuyTier(this.save.upgrades);
-    this.save.gold -= cost;
-    this.save.buyCount += 1;
-    this.save.grid[emptyIdx] = { id: createGunId(), tier, mergedAt: Date.now() };
-    if (tier > this.save.highestTierMerged) {
-      this.save.highestTierMerged = tier;
-    }
-    sound.playBuy();
-    this.syncTurretsWithGrid();
+    if (atA >= 0) squad[atA] = b;
+    if (atB >= 0) squad[atB] = a;
+    sound.join();
+    this.syncLoadout();
     this.persist();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     return true;
   }
 
-  moveOrMerge(fromIndex: number, toIndex: number): boolean {
+  /** The player has looked at the bench. */
+  seeBench() {
+    if (this.save.benchSeen === this.save.joined) return;
+    this.save.benchSeen = this.save.joined;
+    this.emitSnapshot();
+  }
+
+  private checkUnlocks() {
+    while (this.save.joined < recruitsBy(this.save.maxStageReached)) {
+      this.card({ kind: 'hero', index: RECRUITS[this.save.joined].hero, bench: true });
+      this.save.joined += 1;
+      sound.join();
+    }
+    const earned = SKILL_STAGES.filter((st) => this.save.maxStageReached >= st).length;
+    while (this.save.skills < earned) {
+      this.save.skills += 1;
+      this.card({ kind: 'skill', index: this.save.skills - 1 });
+    }
+    this.syncLoadout();
+  }
+
+  private placeGun(slot: number, tier: number) {
+    this.save.grid[slot] = { id: createGunId(), tier, mergedAt: Date.now() };
+    this.noteTier(tier);
+    this.syncLoadout();
+  }
+
+  /** Records a tier; returns bonus gems if it was a milestone. */
+  private noteTier(tier: number): number {
+    if (tier > this.save.runTier) this.withShop(() => (this.save.runTier = tier));
+    if (tier <= this.save.highestTierMerged) return 0;
+    let gems = 0;
+    for (let t = this.save.highestTierMerged + 1; t <= tier; t++) if (t % 5 === 0) gems += 10 + Math.floor(t / 2);
+    this.save.highestTierMerged = tier;
+    this.save.gems += gems;
+    this.card({ kind: 'gun', tier });
+    return gems;
+  }
+
+  buyGun(): boolean {
     sound.unlock();
-    if (fromIndex === toIndex) return false;
-    if (fromIndex < 0 || fromIndex >= GRID_SIZE || toIndex < 0 || toIndex >= GRID_SIZE) return false;
-    const src = this.save.grid[fromIndex];
-    if (!src) return false;
-    const dst = this.save.grid[toIndex];
-
-    if (!dst) {
-      // Move to empty slot
-      this.save.grid[toIndex] = src;
-      this.save.grid[fromIndex] = null;
-      this.syncTurretsWithGrid();
-      this.emitSnapshot(true);
-      return true;
+    const slot = this.save.grid.findIndex((g) => !g);
+    if (slot < 0) {
+      sound.error();
+      this.showBanner('No room!', 'Merge or sell a gun first', 'rose');
+      this.emitSnapshot();
+      return false;
     }
+    const tier = this.shopTier();
+    const cost = getBuyCost(tier, this.save.buyCount);
+    if (this.save.gold < cost) {
+      sound.error();
+      return false;
+    }
+    this.save.gold -= cost;
+    this.save.buyCount += 1;
+    this.placeGun(slot, tier);
+    sound.buy();
+    this.persist();
+    this.emitSnapshot();
+    return true;
+  }
 
-    if (dst.tier === src.tier) {
-      // Merge!
-      const newTier = src.tier + 1;
-      this.save.grid[toIndex] = { id: createGunId(), tier: newTier, mergedAt: Date.now() };
-      this.save.grid[fromIndex] = null;
-      this.save.totalMerges += 1;
+  private mergeInto(target: number, source: number): { tier: number; gems: number } {
+    const tier = this.save.grid[target]!.tier + 1;
+    this.save.grid[target] = { id: createGunId(), tier, mergedAt: Date.now() };
+    this.save.grid[source] = null;
+    this.save.totalMerges += 1;
+    return { tier, gems: this.noteTier(tier) };
+  }
 
-      let gemBonus: number | undefined;
-      if (newTier > this.save.highestTierMerged) {
-        this.save.highestTierMerged = newTier;
-        if (newTier % 5 === 0) {
-          gemBonus = 10 + Math.floor(newTier / 2);
-          this.save.gems += gemBonus;
-          this.showBanner(`Tier ${newTier} Unlocked!`, `+${gemBonus} Bonus Gems`, 'sky');
-        }
-      }
+  private burst(slotIndex: number, tier: number, gemBonus?: number) {
+    this.onMergeBurst({ id: this.burstId++, slotIndex, tier, color: getGunStats(tier).color, gemBonus });
+  }
 
-      const stats = getGunStats(newTier);
-      sound.playMerge(newTier);
-      this.onMergeBurst({
-        id: this.mergeBurstCounter++,
-        slotIndex: toIndex,
-        color: stats.color,
-        tier: newTier,
-        gemBonus,
-      });
-      this.syncTurretsWithGrid();
+  moveOrMerge(from: number, to: number): boolean {
+    sound.unlock();
+    const { grid } = this.save;
+    const src = grid[from];
+    if (from === to || !src || to < 0 || to >= GRID_SIZE) return false;
+    const dst = grid[to];
+    if (dst && dst.tier === src.tier) {
+      const { tier, gems } = this.mergeInto(to, from);
+      this.burst(to, tier, gems || undefined);
+      if (gems) this.showBanner(`Tier ${tier} unlocked!`, `+${gems} bonus gems`, 'amber');
+      sound.merge(tier);
+      this.dismissTip('merge');
+      this.syncLoadout();
       this.persist();
-      this.emitSnapshot(true);
-      return true;
+    } else {
+      grid[to] = src;
+      grid[from] = dst;
+      sound.place();
+      this.syncLoadout();
     }
-
-    // Swap different tiers
-    this.save.grid[toIndex] = src;
-    this.save.grid[fromIndex] = dst;
-    this.syncTurretsWithGrid();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     return true;
   }
 
   mergeAll(): number {
     sound.unlock();
-    let mergesDone = 0;
-    let maxCreatedTier = 0;
-    let totalGemBonus = 0;
-    const now = Date.now();
-    const burstEvents: MergeBurstEvent[] = [];
-
-    while (true) {
-      const seenByTier = new Map<number, number>();
-      let mergedThisPass = false;
-
-      // Sort tiers ascending so chain merges cascade upward cleanly
-      const tiers = Array.from(
-        new Set(this.save.grid.filter(Boolean).map((g) => g!.tier))
-      ).sort((a, b) => a - b);
-
-      for (const tier of tiers) {
-        const indices: number[] = [];
-        for (let i = 0; i < GRID_SIZE; i++) {
-          const g = this.save.grid[i];
-          if (g && g.tier === tier) indices.push(i);
+    let done = 0;
+    let top = 0;
+    let gems = 0;
+    const results = new Map<number, number>();
+    // Lowest tiers first, so chains cascade upwards.
+    for (let again = true; again; ) {
+      again = false;
+      const byTier = new Map<number, number[]>();
+      this.save.grid.forEach((g, i) => g && byTier.set(g.tier, [...(byTier.get(g.tier) ?? []), i]));
+      for (const tier of [...byTier.keys()].sort((a, b) => a - b)) {
+        const slots = byTier.get(tier)!;
+        if (slots.length < 2) continue;
+        for (let k = 0; k + 1 < slots.length; k += 2) {
+          const r = this.mergeInto(slots[k], slots[k + 1]);
+          results.delete(slots[k + 1]);
+          results.set(slots[k], r.tier);
+          top = Math.max(top, r.tier);
+          gems += r.gems;
+          done += 1;
         }
-        if (indices.length < 2) continue;
-
-        for (let k = 0; k + 1 < indices.length; k += 2) {
-          const targetIdx = indices[k];
-          const sourceIdx = indices[k + 1];
-          const newTier = tier + 1;
-
-          this.save.grid[targetIdx] = { id: createGunId(), tier: newTier, mergedAt: now };
-          this.save.grid[sourceIdx] = null;
-          this.save.totalMerges += 1;
-          mergesDone += 1;
-          mergedThisPass = true;
-          if (newTier > maxCreatedTier) maxCreatedTier = newTier;
-
-          let gemBonus: number | undefined;
-          if (newTier > this.save.highestTierMerged) {
-            this.save.highestTierMerged = newTier;
-            if (newTier % 5 === 0) {
-              gemBonus = 10 + Math.floor(newTier / 2);
-              this.save.gems += gemBonus;
-              totalGemBonus += gemBonus;
-            }
-          }
-
-          const stats = getGunStats(newTier);
-          burstEvents.push({
-            id: this.mergeBurstCounter++,
-            slotIndex: targetIdx,
-            color: stats.color,
-            tier: newTier,
-            gemBonus,
-          });
-        }
-        seenByTier.clear();
-        if (mergedThisPass) break;
+        again = true;
+        break;
       }
-
-      if (!mergedThisPass) break;
     }
-
-    if (mergesDone === 0) {
-      sound.playError();
+    if (!done) {
+      sound.error();
       return 0;
     }
-
-    // Emit deduplicated latest burst per resulting slot so animations stay crisp
-    const finalBurstBySlot = new Map<number, MergeBurstEvent>();
-    for (const ev of burstEvents) {
-      if (this.save.grid[ev.slotIndex]) {
-        finalBurstBySlot.set(ev.slotIndex, ev);
-      }
-    }
-    finalBurstBySlot.forEach((ev) => this.onMergeBurst(ev));
-
-    sound.playMerge(maxCreatedTier);
-    if (totalGemBonus > 0) {
-      this.showBanner(`Tier ${this.save.highestTierMerged} Unlocked!`, `+${totalGemBonus} Bonus Gems`, 'sky');
-    } else if (mergesDone >= 2) {
-      this.showBanner(`Merged ${mergesDone}×!`, `Top gun created: T${maxCreatedTier}`, 'emerald');
-    }
-
-    this.syncTurretsWithGrid();
+    results.forEach((tier, slot) => this.burst(slot, tier));
+    sound.merge(top);
+    this.dismissTip('merge');
+    if (gems) this.showBanner(`Tier ${this.save.highestTierMerged} unlocked!`, `+${gems} bonus gems`, 'amber');
+    this.syncLoadout();
     this.persist();
-    this.emitSnapshot(true);
-    return mergesDone;
+    this.emitSnapshot();
+    return done;
   }
 
   sellSlot(index: number): boolean {
     sound.unlock();
-    if (index < 0 || index >= GRID_SIZE) return false;
     const gun = this.save.grid[index];
     if (!gun) return false;
-    const filledCount = this.save.grid.filter(Boolean).length;
-    if (filledCount <= 1) {
-      sound.playError();
-      this.showBanner('Last Weapon', 'Keep at least 1 gun deployed', 'amber');
+    if (this.save.grid.filter(Boolean).length <= 1) {
+      sound.error();
+      this.showBanner('That is your last gun', 'Keep at least one in the squad', 'amber');
+      this.emitSnapshot();
       return false;
     }
-    const buyCost = getBuyCost(this.save.upgrades, this.save.buyCount);
-    const refund = getSellValue(gun.tier, buyCost, getBuyTier(this.save.upgrades));
     this.save.grid[index] = null;
-    this.save.gold += refund;
-    sound.playSell();
-    this.spawnFloatingText(
-      this.width * 0.5,
-      this.height * 0.8,
-      `+${formatNumber(refund)}G`,
-      '#fbbf24',
-      1.05
-    );
-    this.syncTurretsWithGrid();
-    this.emitSnapshot(true);
+    this.save.gold += getSellValue(gun.tier);
+    sound.sell();
+    this.syncLoadout();
+    this.persist();
+    this.emitSnapshot();
     return true;
   }
 
-  // ---- Armory Upgrades ----
+  // ---- upgrades & shop
 
-  buyUpgrade(kind: 'startTier' | 'mastery' | 'supply' | 'crit'): boolean {
+  buyUpgrade(kind: UpgradeKind): boolean {
     sound.unlock();
-    const u = this.save.upgrades;
-    if (kind === 'startTier') {
-      const cost = getStartTierUpgradeCost(u.startTierLevel);
-      if (this.save.gems < cost) {
-        sound.playError();
-        return false;
-      }
-      this.save.gems -= cost;
-      u.startTierLevel += 1;
-      sound.playUpgrade();
-      this.showBanner(`Starting Tier ${getBuyTier(u)}`, 'Shop weapons upgraded', 'sky');
-    } else if (kind === 'mastery') {
-      const cost = getMasteryUpgradeCost(u.masteryLevel);
-      if (this.save.gold < cost) {
-        sound.playError();
-        return false;
-      }
-      this.save.gold -= cost;
-      u.masteryLevel += 1;
-      sound.playUpgrade();
-    } else if (kind === 'supply') {
-      const cost = getSupplyUpgradeCost(u.supplyLevel);
-      if (this.save.gold < cost) {
-        sound.playError();
-        return false;
-      }
-      this.save.gold -= cost;
-      u.supplyLevel += 1;
-      sound.playUpgrade();
-    } else if (kind === 'crit') {
-      if (u.critLevel >= CRIT_MAX_LEVEL) return false;
-      const cost = getCritUpgradeCost(u.critLevel);
-      if (this.save.gems < cost) {
-        sound.playError();
-        return false;
-      }
-      this.save.gems -= cost;
-      u.critLevel += 1;
-      sound.playUpgrade();
+    const s = this.save;
+    const u = s.upgrades;
+    const offers: Record<UpgradeKind, { cost: number; pay: 'gold' | 'gems'; apply: () => void }> = {
+      startTier: {
+        cost: getStartTierUpgradeCost(u.startTierLevel),
+        pay: 'gems',
+        // Also takes the edge off current prices, so it is never a dead purchase mid-run.
+        apply: () => {
+          u.startTierLevel += 1;
+          s.buyCount = Math.floor(s.buyCount * SHOP.relief);
+        },
+      },
+      crit: { cost: getCritUpgradeCost(u.critLevel), pay: 'gems', apply: () => (u.critLevel += 1) },
+      mastery: { cost: getMasteryUpgradeCost(u.masteryLevel), pay: 'gold', apply: () => (u.masteryLevel += 1) },
+      supply: { cost: getSupplyUpgradeCost(u.supplyLevel), pay: 'gold', apply: () => (u.supplyLevel += 1) },
+      fortify: { cost: getFortifyUpgradeCost(u.fortifyLevel), pay: 'gold', apply: () => (u.fortifyLevel += 1) },
+    };
+    const offer = offers[kind];
+    if (kind === 'crit' && u.critLevel >= CRIT_MAX_LEVEL) return false;
+    if (s[offer.pay] < offer.cost) {
+      sound.error();
+      return false;
     }
+    s[offer.pay] -= offer.cost;
+    offer.apply();
+    sound.upgrade();
+    this.syncLoadout();
     this.persist();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     return true;
   }
 
   buyPremiumPack(): boolean {
     sound.unlock();
-    if (this.save.premiumPackOwned) return false;
-    this.save.premiumPackOwned = true;
-
-    const bonusGems = 500;
-    const stageGold = getStageClearRewards(this.save.stage).gold;
-    const bonusGold = Math.max(10000, stageGold * 15);
-    const rewardTier = Math.max(4, this.save.highestTierMerged + 3);
-
-    this.save.gems += bonusGems;
-    this.save.gold += bonusGold;
-
-    const emptyIdx = this.save.grid.findIndex((s) => s === null);
-    if (emptyIdx !== -1) {
-      this.save.grid[emptyIdx] = { id: createGunId(), tier: rewardTier, mergedAt: Date.now() };
-    } else {
-      // Grid full: upgrade highest-tier gun directly
-      const topSlot = this.getActiveSlotIndices()[0];
-      if (topSlot !== undefined && this.save.grid[topSlot]) {
-        this.save.grid[topSlot] = { id: createGunId(), tier: rewardTier, mergedAt: Date.now() };
-      }
-    }
-    if (rewardTier > this.save.highestTierMerged) {
-      this.save.highestTierMerged = rewardTier;
-    }
-
-    sound.playStageClear();
-    this.showBanner(
-      'Commander Vault Unlocked!',
-      `+500 Gems · +${formatNumber(bonusGold)}G · T${rewardTier} Gun · 2× DMG`,
-      'amber'
-    );
-    this.syncTurretsWithGrid();
+    const s = this.save;
+    if (s.premiumPackOwned) return false;
+    s.premiumPackOwned = true;
+    const gold = Math.max(10000, getStageClearRewards(s.stage).gold * 15);
+    const tier = Math.max(4, s.highestTierMerged + 3);
+    s.gems += 500;
+    s.gold += gold;
+    const free = s.grid.findIndex((g) => !g);
+    this.placeGun(free >= 0 ? free : this.activeSlots()[0], tier);
+    sound.stageClear(true);
+    this.showBanner('Commander Vault opened!', `+500 gems · +${formatNumber(gold)} gold · T${tier} gun · 2× damage`, 'amber');
     this.persist();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     return true;
   }
 
   buySpeed3xPack(): boolean {
     sound.unlock();
-    if (this.save.speed3xOwned) {
-      this.save.gameSpeed = 3;
-      this.persist();
-      this.emitSnapshot(true);
-      return false;
-    }
+    const owned = this.save.speed3xOwned;
     this.save.speed3xOwned = true;
     this.save.gameSpeed = 3;
-    sound.playStageClear();
-    this.showBanner('3× Speed Unlocked!', 'Turbo combat speed activated', 'sky');
+    if (!owned) {
+      sound.stageClear(false);
+      this.showBanner('3× speed unlocked!', 'Hold on to your hat', 'sky');
+    }
     this.persist();
-    this.emitSnapshot(true);
-    return true;
+    this.emitSnapshot();
+    return !owned;
   }
 
   setGameSpeed(speed: 1 | 2 | 3): boolean {
     sound.unlock();
-    if (speed === 3 && !this.save.speed3xOwned) {
-      return false;
-    }
-    this.save.gameSpeed = this.save.gameSpeed === speed && speed !== 1 ? 1 : speed;
-    sound.playBuy();
+    if (speed === 3 && !this.save.speed3xOwned) return false;
+    this.save.gameSpeed = this.save.gameSpeed === speed ? 1 : speed;
+    sound.click();
     this.persist();
-    this.emitSnapshot(true);
+    this.emitSnapshot();
     return true;
   }
 
-  // ---- Active Tap-to-Shoot ----
+  // ---- arena input
 
-  handleCanvasTap(clientX: number, clientY: number) {
-    if (!this.canvas || this.phase !== 'PLAYING') return;
+  useSkill(id: SkillId): boolean {
     sound.unlock();
-    const rect = this.canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-
-    this.tapRipples.push({ x, y, life: 0.28, maxLife: 0.28 });
-
-    // Find enemy hit (prefer closest living enemy within generous touch hitbox)
-    const alive = this.enemies.filter((e) => !e.dead);
-    if (alive.length === 0) return;
-
-    let hitEnemy: EnemyEntity | null = null;
-    let bestDist = Infinity;
-    const scaleBase = Math.min(this.width, this.height) / 560;
-    for (const enemy of alive) {
-      const ex = enemy.x * this.width;
-      const ey = enemy.y * this.height;
-      const hitRadius = enemy.radius * Math.max(0.8, scaleBase) * 1.45 + 16;
-      const d = Math.hypot(x - ex, y - ey);
-      if (d <= hitRadius && d < bestDist) {
-        bestDist = d;
-        hitEnemy = enemy;
-      }
-    }
-
-    if (!hitEnemy) return;
-
-    const critChance = getCritChance(this.save.upgrades);
-    const critMult = getCritMultiplier(this.save.upgrades);
-    const isCrit = Math.random() < critChance;
-    const dmg = Math.round(this.computeTapDamage() * (isCrit ? critMult : 1));
-    sound.playTapShot();
-    this.damageEnemy(hitEnemy, dmg, isCrit, '#fde047', true);
+    if (this.phase !== 'PLAYING' || this.curtain) return false;
+    const ok = this.combat.useSkill(id);
+    if (ok) this.dismissTip('skill');
+    else if (this.save.skills > id) sound.error();
+    this.emitSnapshot();
+    return ok;
   }
 
-  // ---- Stage & Wave Logic ----
-
-  private spawnDemoWave() {
-    this.enemies = [];
-    const biome = getBiomeForStage(this.save.stage);
-    for (let i = 0; i < 4; i++) {
-      this.enemies.push({
-        id: this.nextEntityId++,
-        name: biome.minionName,
-        kind: i === 2 ? 'elite' : 'minion',
-        biomeId: biome.id,
-        x: 0.2 + i * 0.2,
-        y: 0.44 + (i % 2) * 0.08,
-        targetX: 0.2 + i * 0.2,
-        targetY: 0.56 + (i % 2) * 0.07,
-        radius: i === 2 ? 32 : 25,
-        hp: 999999,
-        maxHp: 999999,
-        goldValue: 0,
-        speed: 0.015,
-        wobblePhase: i * 1.4,
-        hitFlashTimer: 0,
-        squashTimer: 0,
-        dead: false,
-        entryProgress: 1,
-        attackPulse: 0,
-      });
+  pointerDown(id: number, clientX: number, clientY: number) {
+    if (!this.view || this.phase !== 'PLAYING') return;
+    sound.unlock();
+    this.pointers.set(id, { x: clientX, from: this.combat.squadX, drag: false });
+    const hit = this.curtain ? null : this.view.pick(clientX, clientY);
+    this.view.ripple(clientX, clientY, !!hit);
+    if (!hit) return;
+    switch (hit.kind) {
+      case 'lob':
+        this.combat.tapLob(hit.id);
+        break;
+      case 'weak':
+        this.combat.tapWeak();
+        break;
+      case 'crate':
+        this.combat.tapCrate(hit.id);
+        break;
+      case 'hero':
+        this.combat.tapHero(hit.id);
+        break;
+      case 'foe':
+        sound.tap();
+        this.combat.tapFoe(hit.id);
+        this.dismissTip('tap');
+        break;
     }
   }
 
-  private startStage(stage: number, showClearTone = false) {
-    this.save.stage = stage;
-    const isBoss = isBossStageNumber(stage);
-    this.totalWaves = isBoss ? 1 : 3;
-    this.wave = 1;
-    this.waveCooldown = 0;
-    this.pendingNextAction = 'none';
-    this.bossTimer = BOSS_TIMER_SECONDS;
-    const biome = getBiomeForStage(stage);
-    const { world, localStage, isWorld2 } = getWorldAndLocalStage(stage);
-    const stageLabel = isWorld2 ? `W${world} · Stage ${localStage}` : `Stage ${localStage}`;
-
-    if (isBoss) {
-      sound.playBossAlert();
-      this.showBanner(biome.bossName, `${stageLabel} Boss · 35s Timer`, 'rose');
-    } else if (showClearTone) {
-      this.showBanner(stageLabel, `${biome.name}`, 'emerald');
+  pointerMove(id: number, clientX: number) {
+    const p = this.pointers.get(id);
+    if (!p || !this.view || this.phase !== 'PLAYING') return;
+    if (!p.drag) {
+      if (Math.abs(clientX - p.x) < 8) return;
+      p.drag = true;
+      p.x = clientX;
+      p.from = this.combat.squadX;
+      this.dismissTip('move');
     }
-    this.spawnWave();
+    this.combat.steer(p.from + (clientX - p.x) * this.view.dragScale());
   }
 
-  private spawnWave() {
-    this.enemies = [];
-    const stage = this.save.stage;
-    const biome = getBiomeForStage(stage);
-    const baseHp = getEnemyBaseHp(stage);
-
-    if (isBossStageNumber(stage)) {
-      const bossHp = Math.floor(baseHp * 22);
-      this.enemies.push({
-        id: this.nextEntityId++,
-        name: biome.bossName,
-        kind: 'boss',
-        biomeId: biome.id,
-        x: 0.5,
-        y: 0.34,
-        targetX: 0.5,
-        targetY: 0.5,
-        radius: 56,
-        hp: bossHp,
-        maxHp: bossHp,
-        goldValue: getEnemyGoldValue(stage, 'boss'),
-        speed: 0.008,
-        wobblePhase: 0,
-        hitFlashTimer: 0,
-        squashTimer: 0,
-        dead: false,
-        entryProgress: 0,
-        attackPulse: 0,
-      });
-      this.bossTimer = BOSS_TIMER_SECONDS;
-      return;
-    }
-
-    const count = this.wave === 3 ? 5 : 4;
-    const eliteSlots = this.wave === 3 ? [1, 3] : this.wave === 2 ? [2] : [];
-    for (let i = 0; i < count; i++) {
-      const isElite = eliteSlots.includes(i);
-      const hpMult = isElite ? 2.4 : 1;
-      const maxHp = Math.floor(baseHp * hpMult * (0.9 + Math.random() * 0.2));
-      const spreadX = 0.16 + (i / (count - 1)) * 0.68;
-      const rowOffset = (i % 2) * 0.09;
-      this.enemies.push({
-        id: this.nextEntityId++,
-        name: isElite ? biome.eliteName : biome.minionName,
-        kind: isElite ? 'elite' : 'minion',
-        biomeId: biome.id,
-        x: spreadX + (Math.random() - 0.5) * 0.04,
-        y: 0.26 - Math.random() * 0.08,
-        targetX: spreadX,
-        targetY: 0.49 + rowOffset,
-        radius: isElite ? 32 : 25,
-        hp: maxHp,
-        maxHp,
-        goldValue: getEnemyGoldValue(stage, isElite ? 'elite' : 'minion'),
-        speed: isElite ? 0.02 : 0.026,
-        wobblePhase: Math.random() * Math.PI * 2,
-        hitFlashTimer: 0,
-        squashTimer: 0,
-        dead: false,
-        entryProgress: 0,
-        attackPulse: 0,
-      });
-    }
+  pointerUp(id: number) {
+    const p = this.pointers.get(id);
+    this.pointers.delete(id);
+    if (p?.drag) this.combat.releaseSteer();
   }
 
-  private damageEnemy(
-    enemy: EnemyEntity,
-    amount: number,
-    isCrit: boolean,
-    color: string,
-    isManualTap = false
-  ) {
-    if (enemy.dead) return;
-    enemy.hp -= amount;
-    enemy.hitFlashTimer = 0.11;
-    enemy.squashTimer = 0.11;
-
-    const ex = enemy.x * this.width;
-    const ey = enemy.y * this.height;
-
-    if (this.phase === 'PLAYING') {
-      sound.playHit(isCrit);
-      this.spawnFloatingText(
-        ex + (Math.random() - 0.5) * 26,
-        ey - enemy.radius * 0.65 + (Math.random() - 0.5) * 12,
-        isCrit ? `${formatNumber(amount)}!` : formatNumber(amount),
-        isManualTap ? '#fde047' : isCrit ? '#fb7185' : color,
-        isCrit ? 1.15 : isManualTap ? 1.05 : 0.92,
-        isCrit
-      );
-    }
-
-    this.spawnBurst(ex, ey, isCrit ? '#fde047' : color, isCrit ? 6 : 3);
-
-    if (enemy.hp <= 0) {
-      if (this.phase === 'TITLE') {
-        enemy.hp = enemy.maxHp;
-        return;
-      }
-      enemy.dead = true;
-      const isBoss = enemy.kind === 'boss';
-      const goldEarned = Math.floor(
-        enemy.goldValue * getRebirthGoldMultiplier(this.save.rebirthCount)
-      );
-      this.save.gold += goldEarned;
-      this.save.totalKills += 1;
-      sound.playKill(isBoss);
-
-      // Explosion juice
-      const biome = getBiomeForStage(this.save.stage);
-      this.spawnBurst(ex, ey, isBoss ? '#fbbf24' : biome.accentColor, isBoss ? 32 : 14);
-      this.spawnRing(ex, ey, isBoss ? '#f43f5e' : biome.accentColor, isBoss ? 52 : 26);
-      this.spawnFloatingText(ex, ey - 10, `+${formatNumber(goldEarned)}G`, '#fbbf24', isBoss ? 1.4 : 1.05);
-
-      if (isBoss) {
-        this.triggerShake(12, 0.36);
-        this.hitstopTimer = 0.065;
-      } else {
-        this.triggerShake(enemy.kind === 'elite' ? 5 : 2.8, 0.14);
-        if (enemy.kind === 'elite') this.hitstopTimer = 0.035;
-      }
-
-      this.checkWaveClear();
-    }
+  /** Keyboard steering: -1 left, 1 right, 0 released. */
+  setSteer(dir: number) {
+    if (this.phase !== 'PLAYING') dir = 0;
+    if (this.keyDir && !dir) this.combat.releaseSteer();
+    if (dir) this.dismissTip('move');
+    this.keyDir = Math.sign(dir);
   }
 
-  private checkWaveClear() {
-    if (this.enemies.some((e) => !e.dead)) return;
-
-    if (this.wave < this.totalWaves) {
-      this.wave += 1;
-      this.waveCooldown = 0.55;
-      this.pendingNextAction = 'nextWave';
-      this.emitSnapshot(true);
-      return;
-    }
-
-    // Stage cleared!
-    const clearedStage = this.save.stage;
-    const baseRewards = getStageClearRewards(clearedStage);
-    const rewards = {
-      gold: Math.floor(baseRewards.gold * getRebirthGoldMultiplier(this.save.rebirthCount)),
-      gems: baseRewards.gems,
-    };
-    this.save.gold += rewards.gold;
-    this.save.gems += rewards.gems;
-    sound.playStageClear();
-
-    const wasWorld2Locked = this.save.maxStageReached <= MAX_CAMPAIGN_STAGE;
-
-    if (clearedStage >= this.save.maxStageReached) {
-      this.save.maxStageReached = clearedStage + 1;
-    }
-
-    if (clearedStage === MAX_CAMPAIGN_STAGE && wasWorld2Locked) {
-      this.victoryMilestone = 'world1';
-      this.phase = 'VICTORY';
-      this.pendingNextAction = 'none';
-      this.persist();
-      this.emitSnapshot(true);
-      return;
-    }
-
-    if (clearedStage === WORLD_2_MAX_STAGE && !this.save.endlessMode) {
-      this.victoryMilestone = 'world2';
-      this.phase = 'VICTORY';
-      this.pendingNextAction = 'none';
-      this.persist();
-      this.emitSnapshot(true);
-      return;
-    }
-
-    const { world, localStage, isWorld2 } = getWorldAndLocalStage(clearedStage);
-    const clearedLabel = isWorld2 ? `W${world} · Stage ${localStage}` : `Stage ${localStage}`;
-    this.showBanner(
-      `${clearedLabel} Cleared`,
-      `+${formatNumber(rewards.gold)} Gold · +${rewards.gems} Gems`,
-      'emerald'
-    );
-
-    if (this.save.autoAdvance) {
-      this.save.stage = clearedStage + 1;
-    }
-    this.waveCooldown = 0.9;
-    this.pendingNextAction = 'nextStage';
-    this.persist();
-    this.emitSnapshot(true);
+  dismissTip(id: TipId) {
+    if (this.save.tips.includes(id)) return;
+    this.save.tips.push(id);
   }
 
-  // ---- Particles & Feedback ----
+  // ---- telling the UI
 
-  private triggerShake(strength: number, duration: number) {
-    if (strength > this.shakeStrength || this.shakeTimer <= 0) {
-      this.shakeStrength = strength;
-    }
-    this.shakeTimer = Math.max(this.shakeTimer, duration);
-  }
-
-  private spawnBurst(x: number, y: number, color: string, count: number) {
-    for (let i = 0; i < count; i++) {
-      if (this.particles.length >= MAX_PARTICLES) {
-        this.particles.shift();
-      }
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 70 + Math.random() * 210;
-      this.particles.push({
-        x,
-        y,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 40,
-        size: 3 + Math.random() * 4.5,
-        color,
-        life: 0.28 + Math.random() * 0.26,
-        maxLife: 0.54,
-        gravity: 240,
-        shape: i % 3 === 0 ? 'spark' : i % 3 === 1 ? 'diamond' : 'circle',
-      });
-    }
-  }
-
-  private spawnRing(x: number, y: number, color: string, size: number) {
-    this.particles.push({
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      size,
-      color,
-      life: 0.34,
-      maxLife: 0.34,
-      gravity: 0,
-      shape: 'ring',
-    });
-  }
-
-  private spawnFloatingText(
-    x: number,
-    y: number,
-    text: string,
-    color: string,
-    scale = 1,
-    isCrit = false
-  ) {
-    if (this.floatingTexts.length >= MAX_FLOATING_TEXTS) {
-      this.floatingTexts.shift();
-    }
-    this.floatingTexts.push({
-      x,
-      y,
-      vy: -56 - Math.random() * 20,
-      text,
-      color,
-      scale,
-      life: 0.72,
-      maxLife: 0.72,
-      isCrit,
-    });
+  private card(card: CardInput) {
+    this.onCard({ ...card, id: this.cardId++ } as UiCard);
   }
 
   private showBanner(title: string, subtitle: string, tone: StageBannerInfo['tone']) {
@@ -1054,422 +1079,97 @@ export class GameEngine {
     this.stageBannerTimer = 1.95;
   }
 
-  // ---- Main Loop ----
-
-  private loop = (now: number) => {
-    const rawDt = (now - this.lastFrameTime) / 1000;
-    this.lastFrameTime = now;
-    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
-
-    if (this.phase === 'PLAYING' && this.stageBannerTimer > 0) {
-      this.stageBannerTimer -= dt;
-      if (this.stageBannerTimer <= 0) {
-        this.stageBanner = null;
-      }
-    }
-
-    const steps = this.phase === 'PLAYING' ? this.save.gameSpeed : 1;
-    for (let s = 0; s < steps; s++) {
-      this.update(dt, now);
-    }
-    this.render();
-
-    this.rafId = requestAnimationFrame(this.loop);
-  };
-
-  private update(dt: number, now: number) {
-    if (this.phase === 'PAUSED' || this.phase === 'VICTORY') {
-      return;
-    }
-
-    this.simTime += dt;
-
-    if (this.shakeTimer > 0) {
-      this.shakeTimer = Math.max(0, this.shakeTimer - dt);
-    }
-
-    // Brief hitstop freeze for heavy kills
-    if (this.hitstopTimer > 0) {
-      this.hitstopTimer -= dt;
-      this.updateParticles(dt * 0.45);
-      return;
-    }
-
-    // Passive Supply Line Gold tick while playing
-    if (this.phase === 'PLAYING') {
-      const supplyPerSec = Math.floor(
-        getSupplyGoldPerSec(this.save.upgrades, this.save.stage) *
-          getRebirthGoldMultiplier(this.save.rebirthCount)
-      );
-      this.supplyAccum += supplyPerSec * dt;
-      if (this.supplyAccum >= 1) {
-        const gain = Math.floor(this.supplyAccum);
-        this.save.gold += gain;
-        this.supplyAccum -= gain;
-      }
-    }
-
-    // Wave transition countdown
-    if (this.phase === 'PLAYING' && this.pendingNextAction !== 'none') {
-      this.waveCooldown -= dt;
-      if (this.waveCooldown <= 0) {
-        const action = this.pendingNextAction;
-        this.pendingNextAction = 'none';
-        if (action === 'nextWave') {
-          this.spawnWave();
-        } else {
-          this.startStage(this.save.stage, !isBossStageNumber(this.save.stage));
-        }
-        this.emitSnapshot(true);
-      }
-    }
-
-    // Boss enrage timer
-    if (
-      this.phase === 'PLAYING' &&
-      isBossStageNumber(this.save.stage) &&
-      this.enemies.some((e) => !e.dead && e.kind === 'boss')
-    ) {
-      this.bossTimer -= dt;
-      if (this.bossTimer <= 0) {
-        this.bossTimer = BOSS_TIMER_SECONDS;
-        this.showBanner('Boss Escaped!', 'Timer expired · Boss HP reset', 'rose');
-        sound.playBossAlert();
-        this.spawnWave();
-      }
-    }
-
-    // Update enemies movement & reactions
-    for (const enemy of this.enemies) {
-      if (enemy.dead) continue;
-      if (enemy.hitFlashTimer > 0) enemy.hitFlashTimer = Math.max(0, enemy.hitFlashTimer - dt);
-      if (enemy.squashTimer > 0) enemy.squashTimer = Math.max(0, enemy.squashTimer - dt);
-
-      // Move smoothly to target formation line, then slowly sway/creep
-      const dy = enemy.targetY - enemy.y;
-      if (Math.abs(dy) > 0.004) {
-        enemy.y += dy * Math.min(1, dt * 3.8);
-      } else {
-        enemy.x = Math.max(0.12, Math.min(0.88, enemy.targetX + Math.sin(this.simTime * 0.9 + enemy.wobblePhase) * 0.025));
-      }
-    }
-
-    // Update turrets targeting & firing
-    const alive = this.enemies.filter((e) => !e.dead);
-    const dmgMult = this.computeDamageMultiplier();
-    const critChance = getCritChance(this.save.upgrades);
-    const critMult = getCritMultiplier(this.save.upgrades);
-
-    for (const turret of this.turrets) {
-      if (turret.recoil > 0) turret.recoil = Math.max(0, turret.recoil - dt * 6.5);
-      if (turret.muzzleFlash > 0) turret.muzzleFlash = Math.max(0, turret.muzzleFlash - dt * 11);
-
-      if (alive.length === 0) {
-        turret.angle *= 0.9;
-        continue;
-      }
-
-      const anchor = getTurretAnchor(turret.lane, this.width, this.height);
-      let target = alive.find((e) => e.id === turret.targetId);
-      if (!target) {
-        target = alive[turret.lane % alive.length];
-        turret.targetId = target.id;
-      }
-
-      const tx = target.x * this.width;
-      const ty = target.y * this.height;
-      const desiredAngle = Math.atan2(tx - anchor.x, anchor.y - ty);
-      turret.angle += (desiredAngle - turret.angle) * Math.min(1, dt * 14);
-
-      const stats = getGunStats(turret.tier);
-
-      if (turret.burstRemaining > 0) {
-        turret.burstTimer -= dt;
-        if (turret.burstTimer <= 0) {
-          this.fireTurretShot(turret, target, anchor, stats, dmgMult, critChance, critMult);
-          turret.burstRemaining -= 1;
-          turret.burstTimer = 0.075;
-        }
-        continue;
-      }
-
-      turret.cooldown -= dt;
-      if (turret.cooldown <= 0) {
-        this.fireTurretShot(turret, target, anchor, stats, dmgMult, critChance, critMult);
-        if (stats.burstCount > 1) {
-          turret.burstRemaining = stats.burstCount - 1;
-          turret.burstTimer = 0.075;
-        }
-        turret.cooldown = 1 / stats.fireRate;
-      }
-    }
-
-    // Update projectiles
-    for (let i = this.projectiles.length - 1; i >= 0; i--) {
-      const p = this.projectiles[i];
-      p.life -= dt;
-      if (p.isRail) {
-        if (p.life <= 0) this.projectiles.splice(i, 1);
-        continue;
-      }
-
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-
-      // Hit check against target or any alive enemy
-      let hit = false;
-      for (const enemy of this.enemies) {
-        if (enemy.dead) continue;
-        const ex = enemy.x * this.width;
-        const ey = enemy.y * this.height;
-        const hr = enemy.radius * 0.95;
-        if (Math.hypot(p.x - ex, p.y - ey) <= hr + 8) {
-          this.damageEnemy(enemy, p.damage, p.isCrit, p.color);
-          hit = true;
-          break;
-        }
-      }
-
-      if (
-        hit ||
-        p.life <= 0 ||
-        p.x < -30 ||
-        p.x > this.width + 30 ||
-        p.y < -30 ||
-        p.y > this.height + 30
-      ) {
-        this.projectiles.splice(i, 1);
-      }
-    }
-
-    this.updateParticles(dt);
-
-    // Floating texts
-    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
-      const ft = this.floatingTexts[i];
-      ft.life -= dt;
-      ft.y += ft.vy * dt;
-      ft.vy *= 0.94;
-      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
-    }
-
-    // Tap ripples
-    for (let i = this.tapRipples.length - 1; i >= 0; i--) {
-      const r = this.tapRipples[i];
-      r.life -= dt;
-      if (r.life <= 0) this.tapRipples.splice(i, 1);
-    }
-
-    // Auto-save every 15 seconds
-    if (this.phase === 'PLAYING' && now - this.lastSaveAt > 15000) {
-      this.persist();
-      this.lastSaveAt = now;
-    }
-
-    // Emit throttled UI snapshots (~10Hz)
-    if (now - this.lastSnapshotAt > 100) {
-      this.emitSnapshot(false);
-      this.lastSnapshotAt = now;
-    }
-  }
-
-  private fireTurretShot(
-    turret: TurretVisual,
-    target: EnemyEntity,
-    anchor: { x: number; y: number },
-    stats: ReturnType<typeof getGunStats>,
-    dmgMult: number,
-    critChance: number,
-    critMult: number
-  ) {
-    const tx = target.x * this.width;
-    const ty = target.y * this.height;
-    const dx = tx - anchor.x;
-    const dy = ty - anchor.y;
-    const dist = Math.max(1, Math.hypot(dx, dy));
-    const muzzleLen = stats.style === 'rail' ? 36 : 30;
-    const mx = anchor.x + (dx / dist) * muzzleLen;
-    const my = anchor.y + (dy / dist) * muzzleLen;
-
-    turret.recoil = 1;
-    turret.muzzleFlash = 1;
-    if (this.phase === 'PLAYING') {
-      sound.playShot(stats.tier, stats.style);
-    }
-
-    if (stats.style === 'rail') {
-      const isCrit = Math.random() < critChance;
-      const dmg = Math.max(1, Math.round(stats.damagePerShot * dmgMult * (isCrit ? critMult : 1)));
-      this.projectiles.push({
-        id: this.nextEntityId++,
-        style: 'rail',
-        x: mx,
-        y: my,
-        vx: 0,
-        vy: 0,
-        startX: mx,
-        startY: my,
-        targetId: target.id,
-        targetX: tx,
-        targetY: ty,
-        damage: dmg,
-        isCrit,
-        color: stats.color,
-        accent: stats.accent,
-        tier: stats.tier,
-        life: 0.14,
-        maxLife: 0.14,
-        isRail: true,
-      });
-      this.damageEnemy(target, dmg, isCrit, stats.color);
-      return;
-    }
-
-    const baseAngle = Math.atan2(dy, dx);
-    const pelletCount = stats.style === 'spread' ? stats.pellets : 1;
-    const spreadArc = pelletCount > 1 ? 0.28 : 0.03;
-
-    for (let i = 0; i < pelletCount; i++) {
-      const offset =
-        pelletCount === 1
-          ? (Math.random() - 0.5) * spreadArc
-          : ((i / (pelletCount - 1)) - 0.5) * spreadArc;
-      const a = baseAngle + offset;
-      const speed = stats.projectileSpeed;
-      const isCrit = Math.random() < critChance;
-      const dmg = Math.max(1, Math.round(stats.damagePerShot * dmgMult * (isCrit ? critMult : 1)));
-      this.projectiles.push({
-        id: this.nextEntityId++,
-        style: stats.style,
-        x: mx,
-        y: my,
-        vx: Math.cos(a) * speed,
-        vy: Math.sin(a) * speed,
-        startX: mx,
-        startY: my,
-        targetId: target.id,
-        targetX: tx,
-        targetY: ty,
-        damage: dmg,
-        isCrit,
-        color: stats.color,
-        accent: stats.accent,
-        tier: stats.tier,
-        life: 1.4,
-        maxLife: 1.4,
-      });
-    }
-  }
-
-  private updateParticles(dt: number) {
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const pt = this.particles[i];
-      pt.life -= dt;
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vy += pt.gravity * dt;
-      if (pt.life <= 0) this.particles.splice(i, 1);
-    }
-  }
-
-  private render() {
-    if (!this.ctx || !this.canvas) return;
-    const shakeX = this.shakeTimer > 0 ? (Math.random() - 0.5) * 2 * this.shakeStrength : 0;
-    const shakeY = this.shakeTimer > 0 ? (Math.random() - 0.5) * 2 * this.shakeStrength : 0;
-
-    renderArena(this.ctx, {
-      width: this.width,
-      height: this.height,
-      time: this.simTime,
-      biome: getBiomeForStage(this.save.stage),
-      enemies: this.enemies,
-      projectiles: this.projectiles,
-      particles: this.particles,
-      floatingTexts: this.floatingTexts,
-      turrets: this.turrets,
-      shakeX,
-      shakeY,
-      isBossStage: isBossStageNumber(this.save.stage),
-      tapRipples: this.tapRipples,
-      isTitleDemo: this.phase === 'TITLE',
-    });
-  }
-
   persist() {
     writeSave(this.save);
   }
 
-  private hasMergeablePair(): boolean {
-    const seen = new Set<number>();
-    for (const gun of this.save.grid) {
-      if (!gun) continue;
-      if (seen.has(gun.tier)) return true;
-      seen.add(gun.tier);
-    }
-    return false;
-  }
-
   getSnapshot(): GameSnapshot {
-    const boss = this.enemies.find((e) => !e.dead && e.kind === 'boss') || null;
-    const isBoss = isBossStageNumber(this.save.stage);
-    const { world, localStage } = getWorldAndLocalStage(this.save.stage);
+    const s = this.save;
+    const c = this.combat;
+    const { boss } = c;
+    const isBoss = isBossStageNumber(s.stage);
+    const { world, localStage } = getWorldAndLocalStage(s.stage);
+    const tiers = new Set<number>();
+    let pair = false;
+    for (const g of s.grid) {
+      if (!g) continue;
+      pair ||= tiers.has(g.tier);
+      tiers.add(g.tier);
+    }
     return {
       phase: this.phase,
-      gold: this.save.gold,
-      gems: this.save.gems,
-      stage: this.save.stage,
+      gold: s.gold,
+      gems: s.gems,
+      stage: s.stage,
       world,
       localStage,
-      world2Unlocked: this.save.maxStageReached >= WORLD_2_UNLOCK_STAGE,
+      world2Unlocked: s.maxStageReached >= WORLD_2_UNLOCK_STAGE,
       victoryMilestone: this.victoryMilestone,
-      maxStageReached: this.save.maxStageReached,
-      wave: this.wave,
-      totalWaves: this.totalWaves,
+      maxStageReached: s.maxStageReached,
+      wave: c.wave,
+      totalWaves: c.waves,
       isBossStage: isBoss,
-      bossName: boss ? boss.name : isBoss ? getBiomeForStage(this.save.stage).bossName : null,
+      bossName: isBoss ? getBiomeForStage(s.stage).bossName : null,
       bossHp: boss ? Math.max(0, boss.hp) : 0,
       bossMaxHp: boss ? boss.maxHp : 1,
-      bossTimer: Math.max(0, this.bossTimer),
+      bossTimer: c.bossTimer,
       bossMaxTimer: BOSS_TIMER_SECONDS,
-      enemiesRemaining: this.enemies.filter((e) => !e.dead).length,
-      totalDps: this.computeTotalDps(),
-      tapDamage: this.computeTapDamage(),
-      supplyPerSec: Math.floor(
-        getSupplyGoldPerSec(this.save.upgrades, this.save.stage) *
-          getRebirthGoldMultiplier(this.save.rebirthCount)
-      ),
-      critChance: getCritChance(this.save.upgrades),
-      critMultiplier: getCritMultiplier(this.save.upgrades),
-      damageMultiplier: this.computeDamageMultiplier(),
-      buyTier: getBuyTier(this.save.upgrades),
-      buyCost: getBuyCost(this.save.upgrades, this.save.buyCount),
-      highestTierMerged: this.save.highestTierMerged,
-      autoAdvance: this.save.autoAdvance,
-      muted: this.save.muted,
-      endlessMode: this.save.endlessMode,
-      premiumPackOwned: this.save.premiumPackOwned,
-      speed3xOwned: this.save.speed3xOwned,
-      gameSpeed: this.save.gameSpeed,
-      rebirthCount: this.save.rebirthCount,
-      rebirthUnlocked: this.save.maxStageReached >= getNextRebirthStage(this.save.rebirthCount),
-      nextRebirthStage: getNextRebirthStage(this.save.rebirthCount),
-      rebirthGoldMultiplier: getRebirthGoldMultiplier(this.save.rebirthCount),
-      totalKills: this.save.totalKills,
-      totalMerges: this.save.totalMerges,
-      grid: this.save.grid.map((g) => (g ? { ...g } : null)),
-      activeSlotIndices: this.getActiveSlotIndices(),
-      upgrades: { ...this.save.upgrades },
-      biome: getBiomeForStage(this.save.stage),
-      hasMergeablePair: this.hasMergeablePair(),
-      gridFull: this.save.grid.every((s) => s !== null),
+      enemiesRemaining: c.foes.filter((f) => !f.dead).length,
+      totalDps: c.dps(),
+      tapDamage: c.tapDamage(),
+      supplyPerSec: this.supplyPerSec(),
+      critChance: getCritChance(s.upgrades),
+      critMultiplier: getCritMultiplier(s.upgrades),
+      damageMultiplier: this.damageMultiplier(),
+      buyTier: this.shopTier(),
+      buyCost: getBuyCost(this.shopTier(), s.buyCount),
+      highestTierMerged: s.highestTierMerged,
+      autoAdvance: s.autoAdvance,
+      muted: s.muted,
+      music: s.music,
+      endlessMode: s.endlessMode,
+      premiumPackOwned: s.premiumPackOwned,
+      speed3xOwned: s.speed3xOwned,
+      gameSpeed: s.gameSpeed,
+      wall: c.wall,
+      combo: c.combo,
+      comboBonus: c.comboBonus,
+      skills: SKILLS.map((def, i) => ({
+        unlocked: s.skills > i,
+        cooldown: c.skillCd[i],
+        active: def.duration ? c.skillOn[i] / def.duration : 0,
+      })),
+      recruits: s.recruits,
+      squad: [...s.squad],
+      joined: s.joined,
+      benchNews: s.joined > s.benchSeen,
+      metVillains: [...c.met],
+      stageTitle: isBoss ? 'Boss fight' : getStageTheme(s.stage).title,
+      tips: [...s.tips],
+      bossesBeaten: s.bossesBeaten,
+      bestCombo: s.bestCombo,
+      rebirthCount: s.rebirthCount,
+      rebirthUnlocked: s.maxStageReached >= getNextRebirthStage(s.rebirthCount),
+      nextRebirthStage: getNextRebirthStage(s.rebirthCount),
+      rebirthGoldMultiplier: getRebirthGoldMultiplier(s.rebirthCount),
+      totalKills: s.totalKills,
+      totalMerges: s.totalMerges,
+      grid: s.grid.map((g) => (g ? { ...g } : null)),
+      activeSlotIndices: this.activeSlots(),
+      upgrades: { ...s.upgrades },
+      biome: getBiomeForStage(s.stage),
+      hasMergeablePair: pair,
+      gridFull: s.grid.every((g) => g !== null),
       stageBanner: this.stageBanner ? { ...this.stageBanner } : null,
     };
   }
 
-  private emitSnapshot(force: boolean) {
-    if (force) {
-      this.lastSnapshotAt = performance.now();
-    }
+  private emitSnapshot() {
+    this.lastSnapshotAt = typeof performance === 'undefined' ? 0 : performance.now();
     this.onSnapshot(this.getSnapshot());
   }
 }
+
+type CardInput = UiCard extends infer C ? (C extends UiCard ? Omit<C, 'id'> : never) : never;
+
+const formatMult = (n: number) => n.toFixed(2).replace(/\.?0+$/, '');

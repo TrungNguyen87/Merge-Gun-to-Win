@@ -1,8 +1,14 @@
 import { GRID_SIZE, MAX_OFFLINE_SECONDS, getSupplyGoldPerSec } from './data';
-import { GunItem, OfflineEarningsInfo, SaveData } from './types';
+import { FIRST_SQUAD, RECRUITS, checkSquad, recruitsBy } from './squad';
+import { GunItem, OfflineEarningsInfo, SaveData, TipId, VillainClass } from './types';
 
 const STORAGE_KEY = 'merge_gun_100_villain_hunt_v1';
 const SAVE_VERSION = 1;
+
+const CLASS_IDS: VillainClass[] = ['grunt', 'runner', 'brute', 'shield', 'bomber', 'flyer', 'medic', 'gunner', 'captain', 'sniper'];
+const TIP_IDS: TipId[] = ['merge', 'move', 'tap', 'weak', 'skill'];
+/** Stage at which each special move is handed out. */
+export const SKILL_STAGES = [4, 8, 15];
 
 let gunUidCounter = 1;
 export function createGunId(): string {
@@ -22,9 +28,11 @@ export function createInitialSave(): SaveData {
     stage: 1,
     maxStageReached: 1,
     highestTierMerged: 1,
+    runTier: 1,
     buyCount: 0,
     autoAdvance: true,
     muted: false,
+    music: true,
     endlessMode: false,
     premiumPackOwned: false,
     speed3xOwned: false,
@@ -32,12 +40,22 @@ export function createInitialSave(): SaveData {
     rebirthCount: 0,
     totalKills: 0,
     totalMerges: 0,
+    bossesBeaten: 0,
+    bestCombo: 0,
+    recruits: 2,
+    squad: [...FIRST_SQUAD],
+    joined: 0,
+    benchSeen: 0,
+    skills: 0,
+    metVillains: [],
+    tips: [],
     grid,
     upgrades: {
       startTierLevel: 0,
       masteryLevel: 0,
       supplyLevel: 0,
       critLevel: 0,
+      fortifyLevel: 0,
     },
     lastSavedAt: Date.now(),
   };
@@ -76,7 +94,23 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
       masteryLevel: Math.max(0, Math.floor(Number(parsed.upgrades?.masteryLevel) || 0)),
       supplyLevel: Math.max(0, Math.floor(Number(parsed.upgrades?.supplyLevel) || 0)),
       critLevel: Math.max(0, Math.min(15, Math.floor(Number(parsed.upgrades?.critLevel) || 0))),
+      // Added later: older runs start with the barricade they would have needed to get this far.
+      fortifyLevel: Math.max(0, Math.floor(Number(parsed.upgrades?.fortifyLevel ?? maxStageReached * 0.6) || 0)),
     };
+
+    // Runs saved before the squad existed: work out what they would have earned by now.
+    const veteran = maxStageReached > 3 || Number(parsed.rebirthCount) > 0;
+    const guns = grid.filter(Boolean).length;
+    const bestGun = grid.reduce((top, g) => Math.max(top, g?.tier ?? 1), 1);
+    const recruits = Math.floor(Number(parsed.recruits)) || (veteran ? 5 : Math.max(2, Math.min(5, guns)));
+    const skills = Math.max(
+      Math.floor(Number(parsed.skills)) || 0,
+      Number(parsed.rebirthCount) > 0 ? 3 : SKILL_STAGES.filter((st) => maxStageReached >= st).length
+    );
+
+    // Nobody gets sent home, so a rebirth in an older run means that everybody had joined.
+    const signedUp = Math.floor(Number(parsed.joined ?? (Number(parsed.rebirthCount) > 0 ? RECRUITS.length : 0))) || 0;
+    const joined = Math.max(recruitsBy(maxStageReached), Math.min(RECRUITS.length, signedUp));
 
     const data: SaveData = {
       version: SAVE_VERSION,
@@ -85,9 +119,12 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
       stage,
       maxStageReached,
       highestTierMerged: Math.max(1, Math.floor(Number(parsed.highestTierMerged) || 1)),
-      buyCount: Math.max(0, Math.floor(Number(parsed.buyCount) || 0)),
+      runTier: Math.max(bestGun, Math.floor(Number(parsed.runTier)) || 1),
+      // The shop used to have no price relief; long runs get it granted retroactively.
+      buyCount: Math.min(parsed.runTier ? 1e6 : 24, Math.max(0, Math.floor(Number(parsed.buyCount) || 0))),
       autoAdvance: typeof parsed.autoAdvance === 'boolean' ? parsed.autoAdvance : true,
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
+      music: typeof parsed.music === 'boolean' ? parsed.music : true,
       endlessMode: typeof parsed.endlessMode === 'boolean' ? parsed.endlessMode : false,
       premiumPackOwned: typeof parsed.premiumPackOwned === 'boolean' ? parsed.premiumPackOwned : false,
       speed3xOwned: typeof parsed.speed3xOwned === 'boolean' ? parsed.speed3xOwned : false,
@@ -100,6 +137,15 @@ export function loadSave(): { data: SaveData; hasExisting: boolean; offline: Off
       rebirthCount: Math.max(0, Math.floor(Number(parsed.rebirthCount) || 0)),
       totalKills: Math.max(0, Math.floor(Number(parsed.totalKills) || 0)),
       totalMerges: Math.max(0, Math.floor(Number(parsed.totalMerges) || 0)),
+      bossesBeaten: Math.max(0, Math.floor(Number(parsed.bossesBeaten) || Math.floor((maxStageReached - 1) / 10))),
+      bestCombo: Math.max(0, Math.floor(Number(parsed.bestCombo) || 0)),
+      recruits: Math.max(1, Math.min(5, recruits)),
+      squad: checkSquad(parsed.squad, joined),
+      joined,
+      benchSeen: Math.max(0, Math.min(joined, Math.floor(Number(parsed.benchSeen)) || 0)),
+      skills: Math.min(3, skills),
+      metVillains: Array.isArray(parsed.metVillains) ? CLASS_IDS.filter((c) => parsed.metVillains!.includes(c)) : [],
+      tips: Array.isArray(parsed.tips) ? TIP_IDS.filter((t) => parsed.tips!.includes(t)) : veteran ? ['merge'] : [],
       grid,
       upgrades,
       lastSavedAt: typeof parsed.lastSavedAt === 'number' ? parsed.lastSavedAt : Date.now(),

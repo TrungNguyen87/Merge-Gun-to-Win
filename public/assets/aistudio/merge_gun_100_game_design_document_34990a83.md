@@ -1,79 +1,145 @@
 # Merge Gun 100: Villain Hunt — Game Design Document (GDD)
 
 ## 1. High Concept & Core Loop
-**Merge Gun 100: Villain Hunt** is a fast-paced hybrid **Merge + Idle Shooter** set across a 100-stage comic-tactical campaign. Players buy weapons, merge identical tiers on a $5 \times 4$ tactical grid to unlock stronger firearms, and automatically deploy their **top 5 highest-tier guns** against waves of stylized cartoon villains and biome bosses.
+**Merge Gun 100: Villain Hunt** is a **merge + squad shooter** that plays like a living comic book. Players buy guns, merge matching pairs on a 5 × 4 rack, and hand the five best guns to a squad of heroes. The squad marches down a road, fires on its own, and holds a rolling barricade against waves of villains. The player steers, dodges, picks targets, and chooses who fights.
 
 ### The Core Loop
-1. **Earn Gold & Gems** by defeating villains, clearing waves, tapping enemies directly, and collecting passive/offline supply income.
-2. **Buy Weapons** into the 20-slot Merge Grid.
-3. **Merge Identical Guns** (drag-and-drop or tap-to-merge) to create higher-tier weapons with dramatically higher damage, faster fire rates, and unique firing styles (single, burst, spread, rail).
-4. **Auto-Deploy & Fight** as the top 5 guns on the grid automatically aim and fire at incoming villains in the live combat arena.
-5. **Clear 100 Stages** across 10 themed sectors, defeating a named **Boss** on every 10th stage.
-6. **Upgrade Permanently** in the Armory to accelerate progression and unlock higher starting gun tiers.
+1. **Fight.** The squad shoots by itself. The player slides it left and right, taps villains to focus fire, and fires off special moves.
+2. **Earn** gold and gems from villains, stage clears, supply crates and time away.
+3. **Buy and merge.** Two guns of the same tier become one of the next tier.
+4. **Upgrade** damage, supply, barricade, crits and shop stock.
+5. **Build the squad.** Sector bosses unlock new heroes with their own perks.
+6. **Beat the boss** on every 10th stage. After stage 50, a **rebirth** trades the run for permanent damage, gold and gems.
+
+Pacing target, checked with simulated players: an attentive run reaches stage 100 in 18 to 25 minutes, a run that is left alone in about 30. A lost fight should cost seconds, not an evening of grinding.
 
 ---
 
 ## 2. Gameplay & Mechanics
 
-### 2.1 Tactical Merge Grid ($5 \times 4$)
-* **Capacity:** 20 total slots arranged in 5 columns × 4 rows.
-* **Controls:**
-  * **Drag-and-Drop:** Drag any gun onto a matching tier to merge it into $Tier + 1$, onto another gun to swap positions, or onto the **Trash/Sell** slot to refund Gold.
-  * **Tap-to-Merge:** Tap one gun to select it, then tap a matching gun to merge (mobile-friendly).
-  * **Auto-Merge Helper:** One-tap button that automatically finds and merges an available matching pair.
-* **Auto-Deployment (`FIRE` Badge):** The game continuously sorts your grid and automatically deploys the **top 5 highest-tier weapons** into the arena's 5 firing lanes.
-* **Visual Merge Hints:** When no gun is selected, matching pairs subtly pulse with an emerald glow to guide the player.
+### 2.1 Controls
+| Action | Touch | Mouse & keyboard |
+| :--- | :--- | :--- |
+| Move the squad | Drag the road | Drag the road, `A` / `D` or arrow keys |
+| Focus fire on a villain | Tap it | Click it |
+| Break a boss attack | Tap the star | Click the star |
+| Pop a falling shell, free a frozen hero | Tap it | Click it |
+| Special moves | Tap the button | `1` `2` `3` |
+| Buy, merge all | Buttons | `Space` or `B`, `M` |
+| Upgrades, heroes | Buttons | `U`, `H` |
+| Auto-advance, pause | Buttons | `T`, `Esc` |
 
-### 2.2 Weapon Progression & Economy
-* **Gun Scaling:** Each merged tier increases damage multiplicatively, with procedural scaling beyond the named base tiers.
-* **Weapon Mastery & Upgrades (Armory):**
-  * **Starting Gun Tier (Gems):** Increases the tier of newly purchased guns from the shop.
-  * **Weapon Mastery (Gold):** Grants $+15\%$ total damage per level to all deployed guns.
-  * **Supply Line Income (Gold):** Boosts passive Gold generation and offline earnings rate.
-  * **Critical Calibration (Gems):** Grants $+4\%$ crit chance and $+25\%$ crit damage per level (up to $60\%$ crit chance).
-* **Active Play Bonus (Tap-to-Shoot):** Clicking or tapping directly on any villain in the arena deals instant manual tap damage equal to a percentage of your squad's DPS, rewarding active engagement alongside idle play.
+If nobody steers, the squad drifts towards the action and tries to dodge, only slower than a player would.
 
-### 2.3 100-Stage Campaign & Boss Battles
-* **Structure:** 10 Sectors × 10 Stages = **100 Stages**.
-* **Regular Stages:** 3 waves of minions and elite villains per stage.
-* **Boss Stages (Every 10th Stage):** A single giant, named Boss villain with a dedicated HP bar and a **35-second enrage timer**. If the timer expires, the boss resets.
-* **Rewards:**
-  * Clearing any stage awards **Gold** and **Gems** (bonus Gems every 5th stage, large Gem payout every 10th stage).
-  * Every 5th merged weapon tier also awards bonus Gems.
-* **Auto-Advance:** Toggleable switch allowing the squad to automatically march into the next stage upon victory.
-* **Persistence & Offline Earnings:** Progress is saved automatically to `localStorage` every 15 seconds. Returning after being away grants up to 8 hours of offline Supply Line gold.
+### 2.2 Movement and Position
+* Villains in line with the squad take **25% more damage**, so sliding is also aiming.
+* Red strips on the road mark incoming attacks. A clean dodge adds to the combo and shortens special-move cooldowns.
+* Supply crates drop in front of the barricade. Park the squad in front of one to hook it in.
+* The barricade is the squad's health bar. When it breaks, the squad regroups and tries again.
+
+### 2.3 The Squad
+Up to five heroes fight at once. The first in line carries the best gun, the second the next best, and so on. New runs start with two; the rest step up as the rack fills. Heroes can trade places or swap with the bench at any time on the **Heroes** page.
+
+| Hero | Joins | Look | Perk |
+| :--- | :--- | :--- | :--- |
+| **Ace** | Start | Red bandana, blond spikes | +10% crit chance for Ace |
+| **Sarge** | Start | Grey moustache, scar, red beret, field radio | The whole squad fires 8% faster |
+| **Nova** | 3 guns | Purple puffs, goggles, power pack | Bomber blasts hit 50% harder |
+| **Byte** | 4 guns | Robot with a screen for a face | Shoots down one falling shell every 6 s |
+| **Raven** | 5 guns | Black ponytail, crossed blades | Critical hits do 15% more damage |
+| **Brick** | Stage 10 boss | Orange mohawk, spiked shoulders | Barricade takes 15% less damage |
+| **Wyatt** | Stage 20 boss | Wide hat, bandana, long coat | Villains drop 12% more gold |
+| **Vix** | Stage 30 boss | Fox hood and tail | +10% damage to bruisers and bosses |
+| **Doc** | Stage 40 boss | White coat, silver bun, spectacles | Stunned heroes recover twice as fast |
+| **Kane** | Stage 50 boss | Steel jaw, red eye, exhaust stacks | Shields take 50% more damage |
+
+### 2.4 Guns
+Every one of the 25 named tiers has its own model and one of nine firing styles. Past tier 25 the models return in new colours.
+
+| Style | What it does | Example |
+| :--- | :--- | :--- |
+| Single, burst, auto | Plain fire at three rhythms | Scout Pistol, Tactical Burst, Shredder Minigun |
+| Spread | Pellets fan out, strongest up close | Riot Shotgun |
+| Rail | Goes through everything in line | Longbow Rifle |
+| Arc | Jumps to neighbours | Arc Shotgun |
+| Beam | Grows stronger on one target | Helios Lance |
+| Rocket | Splash damage | Quantum Cannon |
+| Void | Pulls villains together | Void Disruptor |
+
+### 2.5 Villains
+Every sector dresses the same ten classes in its own outfit, so silhouettes teach the rules and costumes give the place its character.
+
+| Class | From stage | Behaviour |
+| :--- | :--- | :--- |
+| Goon | 1 | Marches in, hits the barricade |
+| Bruiser | 1 | Slow, tough, breaks barricades |
+| Runner | 3 | Fast, zig-zags |
+| Shield Bearer | 6 | Soaks up bullets; pierce, blast and chain go past the shield |
+| **Captain** | 12 | Orders the others to charge. When the captain falls, they freeze |
+| Bomber | 16 | Explodes: good in a crowd, bad at the barricade |
+| Mortar Man | 17 | Lobs shells that can be tapped out of the air |
+| **Sniper** | 23 | Follows one hero with a red line, holds it still, fires |
+| Jetpacker | 28 | Flies over the barricade and bonks heroes |
+| Medic | 34 | Heals everyone nearby |
+
+### 2.6 Bosses
+A boss holds the road for 35 seconds. Each has its own attacks, announced in a speech bubble. While it winds up, a star opens on its chest: enough hits break the attack and stagger the boss. Under 35% health it gets angry and faster.
+
+| Stage | Boss | World 2 | Attacks |
+| :--- | :--- | :--- | :--- |
+| 10 | The Shadow Capo | Dockside Reaper | Bullet sweep, calls in goons |
+| 20 | Iron Knuckle | The Bullion Titan | Iron fist, closes the vault (guard) |
+| 30 | Baron Sludge | Dr. Biohazard | Slime globs, sludge wave |
+| 40 | Phantom Blade | Zero Protocol | Shadow slash, shuriken storm |
+| 50 | Inferno Warlord | Magma Sovereign | Meteor shower, ground pound |
+| 60 | Dr. Absolute | Frost Emperor | Freeze ray, icicle rain |
+| 70 | Captain Dreadnought | Admiral Tempest | Cannon fire, broadside |
+| 80 | The Mirage King | Solar Pharaoh | Decoys (the fakes cast no shadow), sand spikes |
+| 90 | Star Overlord | Galaxy Eater | Star beam, orbs |
+| 100 | Supreme Overlord | Omega Architect | Gauntlet, skull barrage, final judgement, calls an army |
+
+### 2.7 Special Moves
+| Move | Unlocks | Effect | Cooldown |
+| :--- | :--- | :--- | :--- |
+| Airstrike | Stage 4 | Bombs the whole road | 30 s |
+| Overdrive | Stage 8 | Double fire rate for 6 s | 38 s |
+| Freeze Frame | Stage 15 | Stops villains for 4.5 s | 48 s |
+
+### 2.8 Economy
+* **Shop.** Sells guns four tiers below the best gun of the run. Each purchase raises the price by 12%; every time the stock improves, half of that climb is forgiven. This keeps buying worthwhile all the way through.
+* **Upgrades.** Gold: weapon mastery (+15% damage per level), supply line (gold per second), barricade (blocks a growing share of hits). Gems: critical hits (+4% chance up to 60%, +0.25× damage), better stock (higher starting tier).
+* **Gems.** From stage clears (more on every 5th and 10th stage), every 5th gun tier, crates and rebirths.
+* **Rebirth.** From stage 50, then every 50 stages further. Each adds +1× damage and +25% gold, plus gems. Heroes and special moves stay.
+* **Time away.** Up to 8 hours of supply-line gold.
 
 ---
 
 ## 3. Art Concept & Visual Direction
 
-### 3.1 Aesthetic Theme: "Comic-Tactical Dark Mode"
-* **Color Palette:** Deep slate-navy tactical backdrop (`#090d16` / `#111827`) accented with crisp, high-contrast neon HUD highlights:
-  * **Sky Blue (`#38bdf8`):** Tactical UI, active `FIRE` squad badges.
-  * **Amber (`#f59e0b`):** Gold currency, weapon purchasing, selection highlights.
-  * **Emerald (`#10b981`):** Mergeable hints, stage clears, auto-advance.
-  * **Rose (`#f43f5e`):** DPS, boss HP bars, villain threat indicators.
-  * **Violet (`#a855f7`):** Gems and premium Armory upgrades.
-* **Typography:** Clean geometric sans-serif (`Inter`) with bold weights for high readability of damage numbers, tiers, and stage counters.
+### 3.1 Aesthetic: "A playable comic book"
+* **Characters** are chunky 3D figures, like vinyl toys, with thick ink outlines and halftone dots in the shadows. Every character must be recognisable from its silhouette alone, and heroes also from behind, because that is how the player sees them.
+* **Faces come in two tempers.** Goons, runners, bombers and jetpackers pull cartoon faces. Sarge, Raven, Doc, Wyatt, Kane, and the villains who mean business (captains, snipers, bruisers, shield bearers, mortar men) are **dead serious**: narrowed eyes under heavy lids, pressed brows, a level mouth. The contrast is what makes both work.
+* **Colour.** Bright, saturated sector palettes instead of one dark backdrop. Warm yellow and paper white belong to the interface, red to danger, green to matches and barricade.
+* **Interface.** Printed-page look: ink borders, offset shadows, paper texture dots, stamped headings.
+* **Lettering.** Bangers for sound words and headings, Barlow Condensed for labels and numbers, Barlow for text.
 
-### 3.2 Stylized Villain Roster (10 Biomes)
-Instead of generic targets or geometric shapes, every sector introduces a distinct visual atmosphere and procedurally drawn **cartoon villain archetype** with unique headgear, coats/capes, glowing eyes, and angry eyebrows:
+### 3.2 Sectors
+| Sector | World 1 | World 2 | Villain outfit |
+| :--- | :--- | :--- | :--- |
+| 1 | Street Alley | Midnight Harbor | Fedora, suit, tie |
+| 2 | Bank Vault | Gold Reserve | Crash helmet, jail stripes |
+| 3 | Toxic Sewers | Venom Plant | Gas mask, hazard coat |
+| 4 | Neon Rooftops | Synth Spire | Ninja hood, headband |
+| 5 | Lava Foundry | Obsidian Core | Stone skin, horns, flames |
+| 6 | Frozen Lab | Glacier Bunker | Ice crown, frosted beard, fur coat |
+| 7 | Sky Fortress | Cloud Armada | Tricorn, eyepatch, captain's coat |
+| 8 | Desert Citadel | Crimson Dunes | Pharaoh headcloth, bandages |
+| 9 | Orbital Station | Nebula Rift | One-eyed alien trooper |
+| 10 | Doomsday Core | Apex Singularity | Skull, golden horns, halo |
 
-| Sector | Stages | Biome Name | Minion Villain | Sector Boss | Visual Signature |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | 1–10 | Street Alley | Alley Goon | **THE SHADOW CAPO** | Dark fedora, slate coat |
-| 2 | 11–20 | Bank Vault | Safecracker | **IRON KNUCKLE** | Beanie/helmet, glowing blue visor |
-| 3 | 21–30 | Toxic Sewers | Mutant Crook | **BARON SLUDGE** | Gas mask, neon green goggles |
-| 4 | 31–40 | Neon Rooftops | Cyber Ninja | **PHANTOM BLADE** | Stealth hood, cyan visor |
-| 5 | 41–50 | Lava Foundry | Magma Brute | **INFERNO WARLORD** | Fiery horns, obsidian armor |
-| 6 | 51–60 | Frozen Lab | Cryo Agent | **DR. ABSOLUTE** | Ice crystal crown, frosty coat |
-| 7 | 61–70 | Sky Fortress | Sky Pirate | **CAPTAIN DREADNOUGHT** | Tricorn/gold crown, crimson coat |
-| 8 | 71–80 | Desert Citadel | Sand Assassin | **THE MIRAGE KING** | Golden crown, desert robes |
-| 9 | 81–90 | Orbital Station | Void Trooper | **STAR OVERLORD** | Void hood, purple plasma visor |
-| 10 | 91–100 | Doomsday Core | Omega Elite | **SUPREME OVERLORD** | Omega horns, rotating golden halo |
-
-### 3.3 Kinesthetics & "Juice"
-* **Expressive Hit Reactions:** When struck, villains briefly flash white, squash-and-stretch slightly, and switch from glowing menacing eyes + smirk to **shocked `X` eyes and an `O` mouth**.
-* **Particle Bursts:** Merging guns triggers an outward radial spark burst in the weapon's tier color on the grid. Defeating villains spawns themed explosion particles and brief screen shake (heavier for bosses).
-* **Floating Combat Text:** Critical hits, manual taps, and gold refunds pop upward and fade cleanly.
-* **Web Audio Synthesis:** Zero-asset synthesized sound effects for firing (pitch scales up with weapon tier), merging chimes, purchasing, selling, and stage-clear fanfare.
+### 3.3 Movement & "Juice"
+* Villains walk, sprint, stomp, fly and kneel in their own way. They squash and pull a face when hit, and fall apart into their pieces when beaten.
+* Heroes lean into the slide, recoil, cheer after a win, get stunned and frozen.
+* Hits are lettered ("KRAK!", "BLAM!", "CHARGE!"). Damage numbers on one villain add up instead of piling up.
+* The camera kicks, focuses on falling bosses and slows down for the final blow. Players who ask their system for reduced motion get a calmer version.
+* All sound effects and the music are synthesised with Web Audio; there are no audio files.

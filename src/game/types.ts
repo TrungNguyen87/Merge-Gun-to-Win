@@ -1,6 +1,12 @@
 export type GamePhase = 'TITLE' | 'PLAYING' | 'PAUSED' | 'VICTORY';
 
-export type FireStyle = 'single' | 'burst' | 'spread' | 'rail';
+export type FireStyle = 'single' | 'burst' | 'auto' | 'spread' | 'rail' | 'arc' | 'beam' | 'rocket' | 'void';
+
+/** Body class of a street-level villain. Decides silhouette, movement and trick. */
+export type VillainClass = 'grunt' | 'runner' | 'brute' | 'shield' | 'bomber' | 'flyer' | 'medic' | 'gunner' | 'captain' | 'sniper';
+
+/** What a boss is doing right now. */
+export type BossMove = 'enter' | 'idle' | 'windup' | 'strike' | 'stagger';
 
 export interface GunItem {
   id: string;
@@ -11,17 +17,16 @@ export interface GunItem {
 export interface GunStats {
   tier: number;
   name: string;
+  blurb: string;
   style: FireStyle;
-  silhouette: number; // 0..9 weapon body style
   damagePerShot: number;
-  fireRate: number; // shots per second (cycles per second)
-  pellets: number; // bullets per volley
+  /** volleys per second */
+  fireRate: number;
+  pellets: number;
   burstCount: number;
   dps: number;
   color: string;
   accent: string;
-  glow: string;
-  projectileSpeed: number;
 }
 
 export interface BiomeDef {
@@ -56,94 +61,18 @@ export interface BiomeDef {
     | 'omegaHalo';
 }
 
-export interface EnemyEntity {
-  id: number;
-  name: string;
-  kind: 'minion' | 'elite' | 'boss';
-  biomeId: number;
-  x: number; // normalized 0..1 of arena width
-  y: number; // normalized 0..1 of arena height
-  targetX: number;
-  targetY: number;
-  radius: number; // relative px scale at base width
-  hp: number;
-  maxHp: number;
-  goldValue: number;
-  speed: number;
-  wobblePhase: number;
-  hitFlashTimer: number; // >0 shows white flash + X eyes + O mouth
-  squashTimer: number;
-  dead: boolean;
-  entryProgress: number; // 0..1
-  attackPulse: number;
-}
-
-export interface ProjectileEntity {
-  id: number;
-  style: FireStyle;
-  x: number; // canvas logical px
-  y: number;
-  vx: number;
-  vy: number;
-  startX: number;
-  startY: number;
-  targetId: number;
-  targetX: number;
-  targetY: number;
-  damage: number;
-  isCrit: boolean;
-  color: string;
-  accent: string;
-  tier: number;
-  life: number;
-  maxLife: number;
-  isRail?: boolean;
-}
-
-export interface ParticleEntity {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  color: string;
-  life: number;
-  maxLife: number;
-  gravity: number;
-  shape: 'circle' | 'spark' | 'ring' | 'diamond';
-}
-
-export interface FloatingTextEntity {
-  x: number;
-  y: number;
-  vy: number;
-  text: string;
-  color: string;
-  scale: number;
-  life: number;
-  maxLife: number;
-  isCrit?: boolean;
-}
-
-export interface TurretVisual {
-  lane: number;
-  gridSlot: number;
-  tier: number;
-  angle: number; // radians from straight up (0 = up)
-  recoil: number; // 0..1
-  muzzleFlash: number; // 0..1
-  cooldown: number;
-  burstRemaining: number;
-  burstTimer: number;
-  targetId: number | null;
-}
-
 export interface UpgradesState {
   startTierLevel: number; // Gems: starts at 1, boosts purchased gun tier
   masteryLevel: number; // Gold: +15% total damage per level
   supplyLevel: number; // Gold: boosts passive gold & offline earnings
   critLevel: number; // Gems: +4% crit chance & +25% crit dmg (max 15 -> 60% crit)
+  fortifyLevel: number; // Gold: tougher barricade
 }
+
+export type UpgradeKind = 'startTier' | 'mastery' | 'supply' | 'crit' | 'fortify';
+
+/** One-time hints the player has already acted on. */
+export type TipId = 'merge' | 'move' | 'tap' | 'weak' | 'skill';
 
 export interface SaveData {
   version: number;
@@ -152,9 +81,12 @@ export interface SaveData {
   stage: number;
   maxStageReached: number;
   highestTierMerged: number;
+  /** best gun since the last rebirth; the shop follows it */
+  runTier: number;
   buyCount: number;
   autoAdvance: boolean;
   muted: boolean;
+  music: boolean;
   endlessMode: boolean;
   premiumPackOwned: boolean;
   speed3xOwned: boolean;
@@ -162,6 +94,19 @@ export interface SaveData {
   rebirthCount: number;
   totalKills: number;
   totalMerges: number;
+  bossesBeaten: number;
+  bestCombo: number;
+  /** squad members who have joined, 1..5 */
+  recruits: number;
+  /** hero ids in the line-up; the first one carries the best gun */
+  squad: number[];
+  /** how many of the later heroes have joined the bench, and how many of those the player has looked at */
+  joined: number;
+  benchSeen: number;
+  /** special moves unlocked, 0..3; kept through a rebirth */
+  skills: number;
+  metVillains: VillainClass[];
+  tips: TipId[];
   grid: Array<GunItem | null>;
   upgrades: UpgradesState;
   lastSavedAt: number;
@@ -178,6 +123,14 @@ export interface StageBannerInfo {
   title: string;
   subtitle: string;
   tone: 'emerald' | 'rose' | 'amber' | 'sky';
+}
+
+export interface SkillSnapshot {
+  unlocked: boolean;
+  /** seconds until ready */
+  cooldown: number;
+  /** 0..1 share of the running effect that is left */
+  active: number;
 }
 
 export interface GameSnapshot {
@@ -210,10 +163,25 @@ export interface GameSnapshot {
   highestTierMerged: number;
   autoAdvance: boolean;
   muted: boolean;
+  music: boolean;
   endlessMode: boolean;
   premiumPackOwned: boolean;
   speed3xOwned: boolean;
   gameSpeed: 1 | 2 | 3;
+  /** barricade health in percent */
+  wall: number;
+  combo: number;
+  comboBonus: number;
+  skills: SkillSnapshot[];
+  recruits: number;
+  squad: number[];
+  joined: number;
+  benchNews: boolean;
+  metVillains: VillainClass[];
+  stageTitle: string;
+  tips: TipId[];
+  bossesBeaten: number;
+  bestCombo: number;
   rebirthCount: number;
   rebirthUnlocked: boolean;
   nextRebirthStage: number;
@@ -236,3 +204,11 @@ export type MergeBurstEvent = {
   tier: number;
   gemBonus?: number;
 };
+
+/** Short comic captions the engine asks the UI to show. */
+export type UiCard =
+  | { id: number; kind: 'gun'; tier: number }
+  | { id: number; kind: 'villain'; cls: VillainClass; biome: BiomeDef }
+  | { id: number; kind: 'hero'; index: number; bench: boolean }
+  | { id: number; kind: 'skill'; index: number }
+  | { id: number; kind: 'boss'; biome: BiomeDef };

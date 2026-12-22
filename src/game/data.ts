@@ -1,4 +1,5 @@
-import { BiomeDef, FireStyle, GunStats, UpgradesState } from './types';
+import { BiomeDef, GunStats, UpgradesState } from './types';
+import { PRESTIGE_PREFIXES, WEAPONS } from './weapons';
 
 export const GRID_COLS = 5;
 export const GRID_ROWS = 4;
@@ -463,138 +464,37 @@ export function isBossStageNumber(stage: number): boolean {
   return stage > 0 && stage % 10 === 0;
 }
 
-const WEAPON_BASE_NAMES: string[] = [
-  'Scout Pistol',
-  'Heavy Sidearm',
-  'Compact SMG',
-  'Tactical Burst',
-  'Riot Shotgun',
-  'Enforcer Carbine',
-  'Vector SMG',
-  'Longbow Rifle',
-  'Striker Scatter',
-  'Apex Sniper',
-  'Viper Dual-Burst',
-  'Shredder Minigun',
-  'Ion Repeater',
-  'Arc Shotgun',
-  'Magnet Railgun',
-  'Helios Lance',
-  'Tempest Vulcan',
-  'Nova Scattergun',
-  'Void Disruptor',
-  'Starlight Rail',
-  'Photon Breaker',
-  'Quantum Cannon',
-  'Hyperion Swarm',
-  'Titan Accelerator',
-  'Omega Singularity',
-];
-
-const PROCEDURAL_PREFIXES = [
-  'Prime',
-  'Overclocked',
-  'Aether',
-  'Eclipse',
-  'Valkyrie',
-  'Sentinel',
-  'Obsidian',
-  'Celestial',
-  'Sovereign',
-  'Infinity',
-];
-
-const TIER_PALETTES: Array<{ color: string; accent: string; glow: string }> = [
-  { color: '#64748b', accent: '#cbd5e1', glow: 'rgba(148,163,184,0.45)' },
-  { color: '#38bdf8', accent: '#bae6fd', glow: 'rgba(56,189,248,0.5)' },
-  { color: '#10b981', accent: '#a7f3d0', glow: 'rgba(16,185,129,0.5)' },
-  { color: '#f59e0b', accent: '#fde68a', glow: 'rgba(245,158,11,0.52)' },
-  { color: '#f43f5e', accent: '#fecdd3', glow: 'rgba(244,63,94,0.52)' },
-  { color: '#a855f7', accent: '#e9d5ff', glow: 'rgba(168,85,247,0.55)' },
-  { color: '#22d3ee', accent: '#cffafe', glow: 'rgba(34,211,238,0.55)' },
-  { color: '#fb923c', accent: '#fed7aa', glow: 'rgba(251,146,60,0.55)' },
-  { color: '#ec4899', accent: '#fbcfe8', glow: 'rgba(236,72,153,0.55)' },
-  { color: '#eab308', accent: '#fef08a', glow: 'rgba(234,179,8,0.6)' },
-];
-
-const STYLES_PATTERN: FireStyle[] = [
-  'single',
-  'single',
-  'burst',
-  'burst',
-  'spread',
-  'burst',
-  'burst',
-  'rail',
-  'spread',
-  'rail',
-];
-
 const gunStatsCache = new Map<number, GunStats>();
 
+/** Stats for any tier. Past the last named weapon the bodies repeat with a prestige finish. */
 export function getGunStats(tier: number): GunStats {
   const safeTier = Math.max(1, Math.floor(tier));
   const cached = gunStatsCache.get(safeTier);
   if (cached) return cached;
 
-  let name: string;
-  if (safeTier <= WEAPON_BASE_NAMES.length) {
-    name = WEAPON_BASE_NAMES[safeTier - 1];
-  } else {
-    const extra = safeTier - WEAPON_BASE_NAMES.length;
-    const prefix = PROCEDURAL_PREFIXES[extra % PROCEDURAL_PREFIXES.length];
-    const base = WEAPON_BASE_NAMES[(safeTier - 1) % WEAPON_BASE_NAMES.length];
-    const mk = Math.floor(extra / PROCEDURAL_PREFIXES.length) + 2;
-    name = `${prefix} ${base} Mk.${mk}`;
+  const def = WEAPONS[(safeTier - 1) % WEAPONS.length];
+  let name = def.name;
+  if (safeTier > WEAPONS.length) {
+    const extra = safeTier - WEAPONS.length;
+    const prefix = PRESTIGE_PREFIXES[extra % PRESTIGE_PREFIXES.length];
+    name = `${prefix} ${def.name} Mk.${Math.floor(extra / PRESTIGE_PREFIXES.length) + 2}`;
   }
 
-  const style: FireStyle = STYLES_PATTERN[(safeTier - 1) % STYLES_PATTERN.length];
-  const palette = TIER_PALETTES[(safeTier - 1) % TIER_PALETTES.length];
-  const silhouette = Math.min(9, Math.floor((safeTier - 1) / 2.2)) % 10;
-
-  // Target total DPS per gun scales strongly with each merge (~2.18x per tier)
-  const rawDps = 15 * Math.pow(2.16, safeTier - 1);
-  let fireRate = 1.2 + Math.min(1.6, safeTier * 0.045);
-  let pellets = 1;
-  let burstCount = 1;
-  let projectileSpeed = 900;
-
-  if (style === 'single') {
-    fireRate *= 1.05;
-    projectileSpeed = 980;
-  } else if (style === 'burst') {
-    burstCount = safeTier >= 12 ? 3 : 2;
-    fireRate *= 0.85;
-    projectileSpeed = 1050;
-  } else if (style === 'spread') {
-    pellets = safeTier >= 14 ? 5 : 3;
-    fireRate *= 0.72;
-    projectileSpeed = 860;
-  } else if (style === 'rail') {
-    fireRate *= 0.58;
-    projectileSpeed = 1800;
-  }
-
-  const shotsPerCycle = style === 'spread' ? pellets : burstCount;
-  const damagePerShot = Math.max(1, Math.round(rawDps / (fireRate * shotsPerCycle)));
-  const dps = damagePerShot * fireRate * shotsPerCycle;
-
+  // Every merge multiplies damage by 2.16, so one merged gun always beats the two it was made of.
+  const dps = 15 * Math.pow(2.16, safeTier - 1);
   const stats: GunStats = {
     tier: safeTier,
     name,
-    style,
-    silhouette,
-    damagePerShot,
-    fireRate,
-    pellets,
-    burstCount,
+    blurb: def.blurb,
+    style: def.style,
+    damagePerShot: dps / (def.rate * def.count),
+    fireRate: def.rate,
+    pellets: def.style === 'spread' ? def.count : 1,
+    burstCount: def.style === 'spread' ? 1 : def.count,
     dps,
-    color: palette.color,
-    accent: palette.accent,
-    glow: palette.glow,
-    projectileSpeed,
+    color: def.color,
+    accent: def.accent,
   };
-
   gunStatsCache.set(safeTier, stats);
   return stats;
 }
@@ -633,23 +533,56 @@ export function getSupplyGoldPerSec(upgrades: UpgradesState, stage: number): num
   return Math.max(1, Math.floor((2.5 + upgrades.supplyLevel * 3.5) * (1 + upgrades.supplyLevel * 0.12) * stageScale));
 }
 
-export function getBuyTier(upgrades: UpgradesState): number {
-  return 1 + upgrades.startTierLevel;
+/**
+ * Shop economy. Every purchase makes the next one dearer, which on its own would stall the run for
+ * good. So the shop grows with the player: a better best gun means better stock, and every time the
+ * stock improves the price climb is partly forgiven.
+ */
+export const SHOP = {
+  /** price growth per shop tier: steep while damage upgrades are cheap, gentler later on */
+  tiers: [
+    { upTo: 12, factor: 2.85 },
+    { upTo: 30, factor: 2.3 },
+    { upTo: Infinity, factor: 2.18 },
+  ],
+  /** price growth per purchase */
+  growth: 1.12,
+  /** the shop sells guns this far below the best gun of the run */
+  gap: 4,
+  /** share of the price climb that survives when the stock improves */
+  relief: 0.5,
+};
+
+/** Tier the shop sells: follows the best gun, never below the starting tier bought with gems. */
+export function getBuyTier(upgrades: UpgradesState, bestTier: number): number {
+  return Math.max(1 + upgrades.startTierLevel, bestTier - SHOP.gap);
 }
 
-export function getBuyCost(upgrades: UpgradesState, buyCount: number): number {
-  const tier = getBuyTier(upgrades);
-  const safeCount = Math.max(0, Math.floor(buyCount));
-  return Math.floor(20 * Math.pow(1.88, tier - 1) * Math.pow(1.12, safeCount));
+export function getBuyCost(tier: number, buyCount: number): number {
+  let price = 20;
+  let from = 1;
+  for (const step of SHOP.tiers) {
+    const to = Math.min(tier, step.upTo);
+    if (to > from) price *= step.factor ** (to - from);
+    from = Math.max(from, to);
+  }
+  return Math.floor(price * SHOP.growth ** Math.max(0, buyCount));
 }
 
-export function getSellValue(tier: number, _buyCostForCurrent?: number, _buyTier?: number): number {
+export function getSellValue(tier: number): number {
   const safeTier = Math.max(1, Math.floor(tier));
   return Math.max(5, Math.floor(10 * Math.pow(1.78, safeTier - 1)));
 }
 
+/**
+ * Health of an ordinary goon on stage 1, how much tougher they get over the first dozen stages on
+ * top of the steady growth, and how many goons' worth of health a boss has.
+ */
+export const ENEMY = { hp: 44, ramp: 1.3, boss: 22 };
+
 export function getEnemyBaseHp(stage: number): number {
-  return Math.floor(28 * Math.pow(1.33, Math.max(0, stage - 1)));
+  const s = Math.max(0, stage - 1);
+  return Math.floor(ENEMY.hp * (1 + ENEMY.ramp * (1 - Math.exp(-s / 5))) * Math.pow(1.33, s));
 }
 
 export function getEnemyGoldValue(stage: number, kind: 'minion' | 'elite' | 'boss'): number {
@@ -682,6 +615,15 @@ export function getSupplyUpgradeCost(level: number): number {
 
 export function getCritUpgradeCost(level: number): number {
   return Math.floor(15 * Math.pow(1.42, level));
+}
+
+export function getFortifyUpgradeCost(level: number): number {
+  return Math.floor(110 * Math.pow(1.5, level));
+}
+
+/** Share of barricade damage that is shrugged off, 0..1. */
+export function getFortifyBlock(level: number): number {
+  return 1 - 1 / (1 + Math.max(0, level) * 0.2);
 }
 
 export function formatNumber(n: number): string {

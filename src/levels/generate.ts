@@ -3,7 +3,7 @@
  *
  *   1. a recipe draws the draft                       (recipes.ts)
  *   2. crumbs are swept away and the ground in front of the barricade is cleared
- *   3. blocked roads are opened: gaps in walls, fords through water
+ *   3. crowded maps get a few squares, and blocked roads are opened: gaps in walls, fords through water
  *   4. walls that hide the villains for too long are lowered
  *   5. the result is measured, and the best of a few attempts wins
  *   6. crates, barrels and mud are added where they matter
@@ -88,10 +88,13 @@ export function* drawMap(order: MapOrder): Generator<void, LevelMap> {
     if (order.boss) arena(draft, rows);
     clearAprons(draft, stops);
     sweep(draft);
+    if (!order.boss) thinOut(draft, stops, rnd);
     openUp(draft, rnd);
     fillPockets(draft, rnd);
     let score = 0;
     if (order.boss) {
+      // Opening the way may have touched only one of the sides.
+      mirror(draft, rows);
       // Something should line the walls, but not all of it.
       let edge = 0;
       for (let r = APRON; r < rows; r++) for (let c = 0; c < 2; c++) edge += isOpen(draft[r * COLS + c]) ? 0 : 1;
@@ -135,9 +138,14 @@ function arena(cells: Uint8Array, rows: number) {
       if (c >= edge && cells[i] !== MUD) cells[i] = FLOOR;
       // Only the outermost column may be tall: the boss sways past the next one.
       if (c > 0 && cells[i] === WALL) cells[i] = LOW;
-      cells[r * COLS + COLS - 1 - c] = cells[i];
     }
   }
+  mirror(cells, rows);
+}
+
+/** Copies the left side of the road to the right. */
+function mirror(cells: Uint8Array, rows: number) {
+  for (let r = 0; r < rows; r++) for (let c = 0; c < COLS / 2; c++) cells[r * COLS + COLS - 1 - c] = cells[r * COLS + c];
 }
 
 /** Single cells left over by the noise are clutter: they go, unless they belong to something bigger. */
@@ -156,6 +164,29 @@ function clearAprons(cells: Uint8Array, stops: number) {
   for (let k = 0; k < stops; k++) {
     for (let r = k * STOP_ROWS; r < k * STOP_ROWS + APRON; r++) {
       for (let i = r * COLS; i < (r + 1) * COLS; i++) if (!isOpen(cells[i])) cells[i] = FLOOR;
+    }
+  }
+}
+
+/** Share of the ground that may be built on. */
+const CROWDED = 0.41;
+
+/** Clears small squares until there is enough room. Those without a way in get one later. */
+function thinOut(cells: Uint8Array, stops: number, rnd: Rng) {
+  const fought = stops * STOP_ROWS * COLS;
+  let solid = 0;
+  for (let i = 0; i < fought; i++) if (!isOpen(cells[i])) solid += 1;
+  while (solid > fought * CROWDED) {
+    const at = Math.floor(rnd() * fought);
+    if (isOpen(cells[at])) continue;
+    const c0 = Math.min(COLS - 3, at % COLS);
+    for (let r = 0; r < 3; r++) {
+      for (let c = c0; c < c0 + 3; c++) {
+        const i = at - (at % COLS) + r * COLS + c;
+        if (i >= fought || isOpen(cells[i])) continue;
+        cells[i] = FLOOR;
+        solid -= 1;
+      }
     }
   }
 }
@@ -277,11 +308,6 @@ function letSee(cells: Uint8Array, stops: number, rnd: Rng) {
 
 /** Adds the things that can be shot at, and the odd puddle. */
 function furnish(cells: Uint8Array, stops: number, rnd: Rng, order: MapOrder) {
-  if (order.boss) {
-    // Two pairs next to the boss, for whoever has the nerve to wait until it stands there.
-    for (const [r, c] of [[8, 1], [9, COLS - 2], [13, 1], [14, COLS - 2]]) cells[r * COLS + c] = BARREL;
-    return;
-  }
   const side = (i: number, dc: number, dr: number) => {
     const c = (i % COLS) + dc;
     const n = i + dc + dr * COLS;
@@ -296,6 +322,11 @@ function furnish(cells: Uint8Array, stops: number, rnd: Rng, order: MapOrder) {
     cells[i] = before;
     return false;
   };
+  if (order.boss) {
+    // Two pairs next to the boss, for whoever has the nerve to wait until it stands there.
+    for (const [r, c] of [[8, 1], [9, COLS - 2], [13, 1], [14, COLS - 2]]) place(r * COLS + c, BARREL);
+    return;
+  }
   for (let stop = 0; stop < stops; stop++) {
     const first = (stop * STOP_ROWS + APRON + 1) * COLS;
     const span = (STOP_ROWS - APRON - 2) * COLS;

@@ -1183,7 +1183,7 @@
     gap: 4px;
     margin-bottom: 2px;
     font-size: clamp(40px, 10cqw, 66px);
-    color: rgb(26 20 35 / 0.55);
+    color: #574c68;
   }
 
   .banner .stars svg {
@@ -1709,6 +1709,13 @@
     flex-direction: column;
     height: fit-content;
     animation: page 300ms cubic-bezier(0.2, 1.25, 0.4, 1);
+  }
+
+  .sheet-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 100%;
   }
 
   .sheet-page::backdrop {
@@ -2419,8 +2426,75 @@
   }
 
   @media (max-height: 520px) {
-    .level:not(.is-framed) .strip,
-    .level:not(.is-framed) .made {
+    .worlds button {
+      height: 32px;
+    }
+
+    .worlds small,
+    .level:not(.is-framed) .made,
+    .level:not(.is-framed) .crowd {
+      display: none;
+    }
+  }
+
+  /* On a phone held sideways the level goes next to the maps. */
+  @media (max-height: 520px) and (min-width: 640px) {
+    .book > .sheet:has(.atlas) {
+      display: grid;
+      grid-template: auto auto auto minmax(0, 1fr) / minmax(0, 1fr) 280px;
+    }
+
+    .book > .sheet:has(.atlas) > :not(.atlas, .level) {
+      grid-column: 1 / -1;
+    }
+
+    .atlas {
+      padding: 10px;
+    }
+
+    .tiles {
+      gap: 5px;
+      padding: 6px;
+    }
+
+    .tile .stars {
+      font-size: 12px;
+    }
+
+    .tile b {
+      font-size: 13px;
+    }
+
+    .tabs button {
+      height: 38px;
+    }
+
+    .level:not(.is-framed) {
+      grid-template: "strip strip" auto "text go" auto "goals goals" auto / minmax(0, 1fr) auto;
+      align-content: start;
+      overflow-y: auto;
+      border-top: 0;
+      border-left: 3px solid var(--color-ink);
+    }
+
+    .level:not(.is-framed) h3 {
+      font-size: 21px;
+    }
+
+    .level:not(.is-framed) .goals {
+      gap: 2px 9px;
+      font-size: 14px;
+    }
+  }
+
+  @media (max-height: 520px) and (min-width: 640px) and (max-width: 779.9px) {
+    .tiles {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+  }
+
+  @media (max-height: 520px) and (max-width: 639.9px) {
+    .level:not(.is-framed) .strip {
       display: none;
     }
   }

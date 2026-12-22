@@ -1111,7 +1111,9 @@ export class GameEngine {
     const s = this.save;
     const c = this.combat;
     const { boss } = c;
-    const isBoss = isBossStageNumber(s.stage);
+    // The next level is saved as soon as this one is won, but this one stays on show until the other begins.
+    const stage = this.phase === 'TITLE' ? s.stage : c.stage;
+    const isBoss = isBossStageNumber(stage);
     const tiers = new Set<number>();
     let pair = false;
     for (const g of s.grid) {
@@ -1123,7 +1125,7 @@ export class GameEngine {
       phase: this.phase,
       gold: s.gold,
       gems: s.gems,
-      stage: s.stage,
+      stage,
       victoryWorld: this.victoryWorld,
       maxStageReached: s.maxStageReached,
       bestStage: s.bestStage,
@@ -1131,7 +1133,7 @@ export class GameEngine {
       wave: c.wave,
       totalWaves: c.waves,
       isBossStage: isBoss,
-      bossName: isBoss ? getBiomeForStage(s.stage).bossName : null,
+      bossName: isBoss ? getBiomeForStage(stage).bossName : null,
       bossHp: boss ? Math.max(0, boss.hp) : 0,
       bossMaxHp: boss ? boss.maxHp : 1,
       bossTimer: c.bossTimer,
@@ -1178,7 +1180,7 @@ export class GameEngine {
       grid: s.grid.map((g) => (g ? { ...g } : null)),
       activeSlotIndices: this.activeSlots(),
       upgrades: { ...s.upgrades },
-      biome: getBiomeForStage(s.stage),
+      biome: getBiomeForStage(stage),
       hasMergeablePair: pair,
       gridFull: s.grid.every((g) => g !== null),
       stageBanner: this.stageBanner ? { ...this.stageBanner } : null,

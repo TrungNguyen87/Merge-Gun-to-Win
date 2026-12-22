@@ -70,7 +70,7 @@ export function Hud({ snapshot: s, engine, cards, onCardDone, onOpenShop }: HudP
           <span>{s.stageBanner.subtitle}</span>
         </div>
       )}
-      <BossSplash up={bossUp} cards={cards} onCardDone={onCardDone} />
+      <BossSplash up={bossUp && !turning} cards={cards} onCardDone={onCardDone} />
       <Toast card={toasts[0]} waiting={toasts.length - 1} onDone={onCardDone} />
       {!turning && <Tip s={s} engine={engine} />}
     </div>

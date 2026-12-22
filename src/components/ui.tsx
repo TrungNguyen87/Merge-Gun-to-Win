@@ -68,7 +68,7 @@ export function Sheet({
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
-      <div className="sheet flex max-h-full min-h-0 flex-col">
+      <div className="sheet sheet-body">
         <header className="dots flex shrink-0 items-center gap-3 overflow-hidden border-b-[3px] border-ink px-4 py-2" style={{ ...vars({ '--dots': 'rgb(26 20 35 / 0.14)', '--dots-h': '100%' }), background: tone }}>
           <h2 className="font-comic text-[28px] leading-none tracking-wide">{title}</h2>
           <div className="ml-auto flex items-center gap-2">

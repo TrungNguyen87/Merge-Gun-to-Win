@@ -84,9 +84,13 @@ export function getCritMultiplier(upgrades: UpgradesState): number {
  */
 export const GOLD = { minion: 14, clear: 48, early: 1.31, from: 60, later: 1.33, supplyFrom: 160 };
 
+/** Endless mode stops getting harder here, because a little further on the numbers no longer fit into a double. */
+const SUMMIT = 2200;
+const levelsUp = (stage: number): number => Math.min(SUMMIT, Math.max(0, stage - 1));
+
 /** Growth between the first level and this one: slow up to a certain level, steady after it. */
 const climb = (stage: number, early: number, from: number): number => {
-  const s = Math.max(0, stage - 1);
+  const s = levelsUp(stage);
   return Math.pow(early, Math.min(s, from)) * Math.pow(GOLD.later, Math.max(0, s - from));
 };
 
@@ -145,7 +149,7 @@ export function getSellValue(tier: number): number {
 export const ENEMY = { hp: 44, ramp: 1.3, boss: 22 };
 
 export function getEnemyBaseHp(stage: number): number {
-  const s = Math.max(0, stage - 1);
+  const s = levelsUp(stage);
   return Math.floor(ENEMY.hp * (1 + ENEMY.ramp * (1 - Math.exp(-s / 5))) * Math.pow(1.33, s));
 }
 

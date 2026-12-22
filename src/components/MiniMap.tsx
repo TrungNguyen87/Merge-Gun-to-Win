@@ -1,6 +1,7 @@
 /** A level seen from above. Built and painted the first time it scrolls into view. */
 import { useEffect, useRef } from 'react';
 import { getBiomeForStage } from '../game/worlds';
+import type { LevelMap } from '../levels/generate';
 import { paintMap, requestMap } from '../view/minimap';
 
 interface MiniMapProps {
@@ -24,10 +25,12 @@ export function MiniMap({ level, across = false, sketch = false, className = '' 
       (entries) => {
         cancel();
         if (!entries[entries.length - 1].isIntersecting) return;
-        cancel = requestMap(level, (map) => {
+        const paint = (map: LevelMap) => {
           eye.disconnect();
           paintMap(canvas, map, getBiomeForStage(level), across ? { from: 0, rows: map.rows, unit: 12, across, sketch } : { ...CROP, unit: 10, sketch });
-        });
+        };
+        // The one long map on a page belongs to the level the player is looking at.
+        cancel = requestMap(level, paint, across);
       },
       { rootMargin: '160px' }
     );

@@ -173,10 +173,11 @@ function work() {
   if (queue.length) timer = window.setTimeout(work, 9);
 }
 
-/** Has a map built in the background. Returns a way to change one's mind. */
-export function requestMap(level: number, ready: (map: LevelMap) => void): () => void {
+/** Has a map built in the background, `urgent` ones before all others. Returns a way to change one's mind. */
+export function requestMap(level: number, ready: (map: LevelMap) => void, urgent = false): () => void {
   const job = { level, ready };
-  queue.push(job);
+  if (urgent) queue.unshift(job);
+  else queue.push(job);
   if (!timer) timer = window.setTimeout(work, 0);
   return () => {
     const i = queue.indexOf(job);

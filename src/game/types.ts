@@ -29,8 +29,14 @@ export interface GunStats {
   accent: string;
 }
 
+/** One sector: ten levels in the same place, with a boss at the end. */
 export interface BiomeDef {
-  id: number; // 1..10
+  /** 1..10, the kind of place */
+  id: number;
+  /** 1..10 */
+  world: number;
+  /** second set of clothes for the scenery, the villains and the boss */
+  alt: boolean;
   name: string;
   stageStart: number;
   stageEnd: number;
@@ -72,7 +78,7 @@ export interface UpgradesState {
 export type UpgradeKind = 'startTier' | 'mastery' | 'supply' | 'crit' | 'fortify';
 
 /** One-time hints the player has already acted on. */
-export type TipId = 'merge' | 'move' | 'tap' | 'weak' | 'skill';
+export type TipId = 'merge' | 'move' | 'tap' | 'weak' | 'skill' | 'barrel';
 
 export interface SaveData {
   version: number;
@@ -87,7 +93,12 @@ export interface SaveData {
   autoAdvance: boolean;
   muted: boolean;
   music: boolean;
+  /** the last level is beaten and the player wants more */
   endlessMode: boolean;
+  /** farthest level of all runs; survives a rebirth */
+  bestStage: number;
+  /** one digit per level, a sum of STAR bits */
+  stars: string;
   premiumPackOwned: boolean;
   speed3xOwned: boolean;
   gameSpeed: 1 | 2 | 3;
@@ -123,6 +134,8 @@ export interface StageBannerInfo {
   title: string;
   subtitle: string;
   tone: 'emerald' | 'rose' | 'amber' | 'sky';
+  /** STAR bits of the level that was just finished */
+  stars?: number;
 }
 
 export interface SkillSnapshot {
@@ -138,11 +151,11 @@ export interface GameSnapshot {
   gold: number;
   gems: number;
   stage: number;
-  world: 1 | 2;
-  localStage: number;
-  world2Unlocked: boolean;
-  victoryMilestone: 'world1' | 'world2' | null;
+  /** the world that was just finished for the first time */
+  victoryWorld: number | null;
   maxStageReached: number;
+  bestStage: number;
+  stars: string;
   wave: number;
   totalWaves: number;
   isBossStage: boolean;
@@ -178,7 +191,6 @@ export interface GameSnapshot {
   joined: number;
   benchNews: boolean;
   metVillains: VillainClass[];
-  stageTitle: string;
   tips: TipId[];
   bossesBeaten: number;
   bestCombo: number;

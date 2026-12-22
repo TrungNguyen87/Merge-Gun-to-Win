@@ -5,18 +5,17 @@
 import { Combat } from './combat';
 import type { CombatEvent, Crate, SkillId } from './combat';
 import { RECRUITS, recruitsBy, rosterOf } from './squad';
-import { SKILLS, getStageTheme } from './combat';
+import { SKILLS } from './combat';
+import { TWISTS, getLevel, prepareMap } from '../levels/campaign';
+import { KIND_INFO } from '../levels/recipes';
 import {
   BOSS_TIMER_SECONDS,
   CRIT_MAX_LEVEL,
   GRID_SIZE,
-  MAX_CAMPAIGN_STAGE,
   MAX_OFFLINE_SECONDS,
+  PERFECT_SECTOR_GEMS,
   SHOP,
-  WORLD_2_MAX_STAGE,
-  WORLD_2_UNLOCK_STAGE,
   formatNumber,
-  getBiomeForStage,
   getBuyCost,
   getBuyTier,
   getCritChance,
@@ -32,14 +31,14 @@ import {
   getRebirthGoldMultiplier,
   getSellValue,
   getStageClearRewards,
+  getStars,
   getStartTierUpgradeCost,
   getSupplyGoldPerSec,
   getSupplyUpgradeCost,
-  getWorldAndLocalStage,
   isBossStageNumber,
 } from './data';
 import { sound } from './sound';
-import { SKILL_STAGES, clearSave, createGunId, createInitialSave, loadSave, writeSave } from './storage';
+import { SKILL_STAGES, clearSave, countStars, createGunId, createInitialSave, loadSave, readStars, withStars, writeSave } from './storage';
 import type {
   GamePhase,
   GameSnapshot,
@@ -52,8 +51,9 @@ import type {
   UiCard,
   UpgradeKind,
 } from './types';
+import { LAST_LEVEL, WORLD_SIZE, getBiomeForStage } from './worlds';
 
-export type PickTarget = { kind: 'lob' | 'weak' | 'crate' | 'hero' | 'foe'; id: number };
+export type PickTarget = { kind: 'lob' | 'weak' | 'crate' | 'hero' | 'foe' | 'thing'; id: number };
 
 /** What the engine needs from whoever draws the arena. */
 export interface ArenaView {
@@ -93,13 +93,14 @@ export class GameEngine {
   private save: SaveData;
   private hasExistingSave: boolean;
   private pendingOffline: OfflineEarningsInfo | null;
-  private victoryMilestone: 'world1' | 'world2' | null = null;
+  private victoryWorld: number | null = null;
 
   private next: { t: number; run: () => void } | null = null;
   private onCurtainClosed: (() => void) | null = null;
   private failStreak = 0;
   private freeze = 0;
   private slow = 0;
+  private ticks = 0;
   private supplyAccum = 0;
   private events: CombatEvent[] = [];
 
@@ -176,6 +177,8 @@ export class GameEngine {
     const events = this.events;
     this.events = [];
     this.view?.frame(dt, simDt, events);
+    // The next map is drawn a little at a time, long before anybody gets there.
+    if (++this.ticks % 10 === 0 && !this.curtain) prepareMap(this.phase === 'TITLE' ? this.save.stage : this.save.stage + 1);
 
     if (this.phase === 'PLAYING' && now - this.lastSaveAt > 15000) {
       this.persist();
@@ -350,6 +353,13 @@ export class GameEngine {
       case 'crateOpen':
         this.openCrate(e.crate);
         break;
+      case 'knock':
+        if (!e.barrel) sound.knock();
+        break;
+      case 'smash':
+        if (e.barrel) this.dismissTip('barrel');
+        else sound.smash();
+        break;
       case 'skill':
         sound.skill(e.id);
         break;
@@ -376,7 +386,7 @@ export class GameEngine {
     const mult = getRebirthGoldMultiplier(this.save.rebirthCount);
     const gold = Math.max(40, Math.floor(getStageClearRewards(this.save.stage).gold * 0.8 * mult));
     if (c.kind === 'gems') {
-      const gems = 3 + Math.floor(getWorldAndLocalStage(this.save.stage).localStage / 25);
+      const gems = 3 + Math.floor(this.save.stage / 25);
       this.save.gems += gems;
       c.label = `+${gems} gems`;
     } else if (c.kind === 'gun') {
@@ -399,60 +409,76 @@ export class GameEngine {
   }
 
   private onStageClear() {
-    const cleared = this.save.stage;
+    const s = this.save;
+    const cleared = s.stage;
     const base = getStageClearRewards(cleared);
-    const gold = Math.floor(base.gold * getRebirthGoldMultiplier(this.save.rebirthCount));
-    this.save.gold += gold;
-    this.save.gems += base.gems;
+    const gold = Math.floor(base.gold * getRebirthGoldMultiplier(s.rebirthCount));
+    s.gold += gold;
+    s.gems += base.gems;
     this.failStreak = 0;
     sound.stageClear(isBossStageNumber(cleared));
 
-    const world2Locked = this.save.maxStageReached <= MAX_CAMPAIGN_STAGE;
-    if (cleared >= this.save.maxStageReached) this.save.maxStageReached = cleared + 1;
+    const first = cleared >= s.maxStageReached;
+    if (first) s.maxStageReached = cleared + 1;
+    s.bestStage = Math.max(s.bestStage, s.maxStageReached);
 
-    const { isWorld2, localStage } = getWorldAndLocalStage(cleared);
+    const stars = getStars(cleared, this.combat.wall, this.combat.clock);
+    const perfect = this.award(cleared, stars);
     this.showBanner(
-      `${isWorld2 ? 'World 2 · ' : ''}Stage ${localStage} clear!`,
-      `+${formatNumber(gold)} gold · +${base.gems} gems`,
-      'emerald'
+      perfect ? 'Perfect sector!' : `Level ${cleared} clear!`,
+      `+${formatNumber(gold)} gold · +${base.gems + (perfect ? PERFECT_SECTOR_GEMS : 0)} gems`,
+      'emerald',
+      stars
     );
 
-    const milestone = cleared === MAX_CAMPAIGN_STAGE && world2Locked ? 'world1' : cleared === WORLD_2_MAX_STAGE && !this.save.endlessMode ? 'world2' : null;
-    if (milestone) {
+    // The end of a world gets a page of its own, the first time in every run.
+    if (first && cleared % WORLD_SIZE === 0 && cleared <= LAST_LEVEL) {
       this.next = {
         t: 1.7,
         run: () => {
-          this.victoryMilestone = milestone;
+          this.victoryWorld = cleared / WORLD_SIZE;
           this.phase = 'VICTORY';
           this.persist();
           this.emitSnapshot();
         },
       };
       this.persist();
+      this.checkUnlocks();
       return;
     }
 
-    const following = this.save.autoAdvance ? cleared + 1 : cleared;
+    const following = s.autoAdvance ? cleared + 1 : cleared;
     this.next = { t: isBossStageNumber(cleared) ? 1.7 : 0.95, run: () => this.goToStage(following) };
     // Saved right away, so closing the tab during the celebration never costs a clear.
-    this.save.stage = following;
+    s.stage = following;
     this.persist();
     this.emitSnapshot();
     this.checkUnlocks();
+  }
+
+  /** Notes the stars of a level. True if one of them was the last the sector was missing. */
+  private award(level: number, stars: number): boolean {
+    const s = this.save;
+    const had = readStars(s.stars, level);
+    if (level > LAST_LEVEL || (had | stars) === had) return false;
+    s.stars = withStars(s.stars, level, had | stars);
+    const { stageStart, stageEnd } = getBiomeForStage(level);
+    if (countStars(s.stars, stageStart, stageEnd) < (stageEnd - stageStart + 1) * 3) return false;
+    s.gems += PERFECT_SECTOR_GEMS;
+    return true;
   }
 
   private onFail(boss: boolean) {
     this.failStreak += 1;
     sound.fail();
     const stage = this.save.stage;
-    const { localStage } = getWorldAndLocalStage(stage);
-    // Losing to a boss, or twice in a row, drops the squad back one stage to earn its next upgrade.
-    const back = this.save.autoAdvance && localStage > 1 && (boss || this.failStreak > 1);
+    // Losing to a boss, or twice in a row, drops the squad back one level to earn its next upgrade.
+    const back = this.save.autoAdvance && stage % WORLD_SIZE !== 1 && (boss || this.failStreak > 1);
     const target = back ? stage - 1 : stage;
     if (back) this.failStreak = 0;
     this.showBanner(
       boss ? 'The boss got away!' : 'Overrun!',
-      back ? `Falling back to stage ${localStage - 1}. Merge up and try again` : 'You keep all your gold. Regroup!',
+      back ? `Falling back to level ${stage - 1}. Merge up and try again` : 'You keep all your gold. Regroup!',
       'rose'
     );
     this.save.stage = target;
@@ -475,13 +501,15 @@ export class GameEngine {
     const boss = isBossStageNumber(stage);
     this.syncLoadout();
     this.combat.startStage(stage, boss ? 2.2 : 0.95);
-    sound.setScene(getBiomeForStage(stage).id, stage > MAX_CAMPAIGN_STAGE, boss);
-    const { localStage, isWorld2 } = getWorldAndLocalStage(stage);
+    const biome = getBiomeForStage(stage);
+    sound.setScene(biome.id, biome.world, boss);
     if (boss) {
       this.stageBanner = null;
-      this.card({ kind: 'boss', biome: getBiomeForStage(stage) });
+      this.card({ kind: 'boss', biome });
     } else if (this.failStreak === 0) {
-      this.showBanner(`${isWorld2 ? 'World 2 · ' : ''}Stage ${localStage}`, getStageTheme(stage).title, 'sky');
+      const level = getLevel(stage);
+      const twist = TWISTS[level.twist];
+      this.showBanner(level.name, twist.name ? `${twist.name}! ${twist.blurb}` : `${KIND_INFO[level.kind].label} map · ${level.theme.title}`, twist.name ? 'amber' : 'sky');
     }
     this.emitSnapshot();
   }
@@ -504,7 +532,7 @@ export class GameEngine {
     this.save = { ...createInitialSave(), muted, music };
     this.hasExistingSave = false;
     this.pendingOffline = null;
-    this.victoryMilestone = null;
+    this.victoryWorld = null;
     this.failStreak = 0;
     this.combat.met = new Set();
     this.combat.clearRoad();
@@ -532,20 +560,12 @@ export class GameEngine {
     this.emitSnapshot();
   }
 
-  enterWorld2() {
-    this.victoryMilestone = null;
+  /** On to the next world, or beyond the last one. */
+  enterNextWorld() {
+    if (this.phase !== 'VICTORY') return;
+    this.victoryWorld = null;
     this.phase = 'PLAYING';
-    this.save.maxStageReached = Math.max(this.save.maxStageReached, WORLD_2_UNLOCK_STAGE);
-    this.save.stage = WORLD_2_UNLOCK_STAGE;
-    this.goToStage(WORLD_2_UNLOCK_STAGE);
-    this.persist();
-    this.emitSnapshot();
-  }
-
-  continueEndless() {
-    this.victoryMilestone = null;
-    this.save.endlessMode = true;
-    this.phase = 'PLAYING';
+    if (this.save.stage >= LAST_LEVEL) this.save.endlessMode = true;
     this.save.stage += 1;
     this.goToStage(this.save.stage);
     this.persist();
@@ -553,7 +573,7 @@ export class GameEngine {
   }
 
   replayCampaignFromStage1() {
-    this.victoryMilestone = null;
+    this.victoryWorld = null;
     this.phase = 'PLAYING';
     this.save.stage = 1;
     this.goToStage(1);
@@ -576,7 +596,7 @@ export class GameEngine {
     s.buyCount = 0;
     s.runTier = starter;
     s.stage = 1;
-    s.maxStageReached = s.maxStageReached >= WORLD_2_UNLOCK_STAGE ? WORLD_2_UNLOCK_STAGE : 1;
+    s.maxStageReached = 1;
     s.upgrades.masteryLevel = 0;
     s.upgrades.supplyLevel = 0;
     s.upgrades.fortifyLevel = 0;
@@ -585,7 +605,7 @@ export class GameEngine {
     s.grid[1] = { id: createGunId(), tier: starter };
     s.highestTierMerged = Math.max(s.highestTierMerged, starter);
 
-    this.victoryMilestone = null;
+    this.victoryWorld = null;
     this.failStreak = 0;
     this.phase = 'PLAYING';
     this.syncLoadout();
@@ -620,7 +640,7 @@ export class GameEngine {
       this.phase = 'PLAYING';
       sound.duck(false);
     }
-    this.victoryMilestone = null;
+    this.victoryWorld = null;
     this.turnPage(stage, () => this.beginStage(stage));
     this.persist();
     this.emitSnapshot();
@@ -1028,6 +1048,10 @@ export class GameEngine {
       case 'hero':
         this.combat.tapHero(hit.id);
         break;
+      case 'thing':
+        sound.tap();
+        this.combat.tapThing(hit.id);
+        break;
       case 'foe':
         sound.tap();
         this.combat.tapFoe(hit.id);
@@ -1074,8 +1098,8 @@ export class GameEngine {
     this.onCard({ ...card, id: this.cardId++ } as UiCard);
   }
 
-  private showBanner(title: string, subtitle: string, tone: StageBannerInfo['tone']) {
-    this.stageBanner = { id: this.bannerId++, title, subtitle, tone };
+  private showBanner(title: string, subtitle: string, tone: StageBannerInfo['tone'], stars?: number) {
+    this.stageBanner = { id: this.bannerId++, title, subtitle, tone, stars };
     this.stageBannerTimer = 1.95;
   }
 
@@ -1088,7 +1112,6 @@ export class GameEngine {
     const c = this.combat;
     const { boss } = c;
     const isBoss = isBossStageNumber(s.stage);
-    const { world, localStage } = getWorldAndLocalStage(s.stage);
     const tiers = new Set<number>();
     let pair = false;
     for (const g of s.grid) {
@@ -1101,11 +1124,10 @@ export class GameEngine {
       gold: s.gold,
       gems: s.gems,
       stage: s.stage,
-      world,
-      localStage,
-      world2Unlocked: s.maxStageReached >= WORLD_2_UNLOCK_STAGE,
-      victoryMilestone: this.victoryMilestone,
+      victoryWorld: this.victoryWorld,
       maxStageReached: s.maxStageReached,
+      bestStage: s.bestStage,
+      stars: s.stars,
       wave: c.wave,
       totalWaves: c.waves,
       isBossStage: isBoss,
@@ -1144,7 +1166,6 @@ export class GameEngine {
       joined: s.joined,
       benchNews: s.joined > s.benchSeen,
       metVillains: [...c.met],
-      stageTitle: isBoss ? 'Boss fight' : getStageTheme(s.stage).title,
       tips: [...s.tips],
       bossesBeaten: s.bossesBeaten,
       bestCombo: s.bestCombo,

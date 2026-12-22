@@ -19,13 +19,14 @@ export type MapKind = 'noise' | 'wfc' | 'bsp' | 'cellular' | 'walk' | 'lsystem';
 
 export const KINDS: MapKind[] = ['noise', 'wfc', 'bsp', 'cellular', 'walk', 'lsystem'];
 
+/** `algorithm` reads on after "made with". */
 export const KIND_INFO: Record<MapKind, { label: string; algorithm: string; made: string }> = {
   noise: { label: 'Landscape', algorithm: 'Perlin and simplex noise', made: 'Two noise fields decide where the ground sinks into water and where rock breaks through.' },
-  wfc: { label: 'Town', algorithm: 'Wave function collapse', made: 'Small street tiles snap together wherever their edges match, until the whole road is filled.' },
-  bsp: { label: 'Compound', algorithm: 'Binary space partitioning', made: 'The plan is cut in two again and again, and every cut gets a wall with a door in it.' },
-  cellular: { label: 'Cave', algorithm: 'Cellular automata', made: 'Random static melts into caves and coastlines as every cell copies its neighbours.' },
-  walk: { label: 'Tunnel', algorithm: 'Random walk', made: 'Dizzy diggers stagger through solid ground and leave tunnels and pits behind.' },
-  lsystem: { label: 'Branches', algorithm: 'L-system', made: 'One short word grows by simple rules into rivers, hedges and side roads that fork.' },
+  wfc: { label: 'Town', algorithm: 'wave function collapse', made: 'Small street tiles snap together wherever their edges match, until the whole road is filled.' },
+  bsp: { label: 'Compound', algorithm: 'binary space partitioning', made: 'The plan is cut in two again and again, and every cut gets a wall with a door in it.' },
+  cellular: { label: 'Cave', algorithm: 'cellular automata', made: 'Random static melts into caves and coastlines as every cell copies its neighbours.' },
+  walk: { label: 'Tunnel', algorithm: 'a random walk', made: 'Dizzy diggers stagger through solid ground and leave tunnels and pits behind.' },
+  lsystem: { label: 'Branches', algorithm: 'an L-system', made: 'One short word grows by simple rules into rivers, hedges and side roads that fork.' },
 };
 
 export interface Draft {

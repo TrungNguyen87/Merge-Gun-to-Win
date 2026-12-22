@@ -2192,6 +2192,7 @@
     border-color: #8f7650;
   }
 
+  .tally svg:not(.is-won),
   .tile .stars svg:not(.is-won),
   .goals li:not([data-won]) svg {
     color: transparent;
@@ -2330,9 +2331,14 @@
 
   .level-go .btn {
     flex: none;
-    height: 46px;
-    padding: 0 20px;
-    font-size: 23px;
+    height: 44px;
+    padding: 0 16px;
+    font-size: 22px;
+  }
+
+  .level-go .btn:disabled {
+    padding: 0 10px;
+    font-size: 18px;
   }
 
   .story {

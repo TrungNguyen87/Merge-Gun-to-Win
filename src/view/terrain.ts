@@ -332,7 +332,19 @@ export class Terrain {
       book.put(shapes.hedge(w, q.d * CELL, 1.05, v(2)), x(q.c + q.w / 2), z(q.r + q.d / 2), phase, 0, 1, tall);
       if (rnd() < 0.42) book.put(shapes.tree(v(3)), x(q.c + 0.5 + v(q.w)), z(q.r + 0.5 + v(q.d)), phase, rnd() * 6, 1);
     }
-    for (const q of cut(rows, is(LOW, 'built'), used, 3, 1, rnd)) {
+    // Low cover that fills an area becomes platforms. Rows and rows of fences would be hard to read.
+    const low = is(LOW, 'built');
+    const at = (c: number, r: number) => c >= 0 && c < COLS && r >= 0 && r < rows && low(r * COLS + c);
+    const square = (c: number, r: number) => at(c, r) && at(c + 1, r) && at(c, r + 1) && at(c + 1, r + 1);
+    const patch = (i: number) => {
+      const c = i % COLS;
+      const r = Math.floor(i / COLS);
+      return square(c, r) || square(c - 1, r) || square(c, r - 1) || square(c - 1, r - 1);
+    };
+    for (const q of cut(rows, patch, used, 4, 2, rnd)) {
+      book.put(shapes.deck(q.w * CELL, q.d * CELL, v(2)), x(q.c + q.w / 2), z(q.r + q.d / 2), rnd(), 0, 1, 0.94 + rnd() * 0.12);
+    }
+    for (const q of cut(rows, low, used, 3, 1, rnd)) {
       // Fences that run along the road are laid lengthwise.
       let d = 1;
       while (q.w === 1 && d < 3 && cells[(q.r + d) * COLS + q.c] === LOW && style[(q.r + d) * COLS + q.c] === 'built' && !used[(q.r + d) * COLS + q.c]) used[(q.r + d++) * COLS + q.c] = 1;
@@ -347,17 +359,17 @@ export class Terrain {
     for (let i = 0; i < cells.length; i++) {
       const c = i % COLS;
       const r = Math.floor(i / COLS);
-      const at: [number, number] = [x(c + 0.5) + (rnd() - 0.5) * 0.08, z(r + 0.5) + (rnd() - 0.5) * 0.08];
+      const spot: [number, number] = [x(c + 0.5) + (rnd() - 0.5) * 0.08, z(r + 0.5) + (rnd() - 0.5) * 0.08];
       if (is(WALL, 'rock')(i)) {
         // Ridges are highest in the middle.
         const inside = Number(wall(c - 1, r)) + Number(wall(c + 1, r)) + Number(wall(c, r - 1)) + Number(wall(c, r + 1));
-        book.put(shapes.lump(1.2, v(4)), ...at, rnd(), rnd() * 6, 1, 0.82 + rnd() * 0.2 + inside * 0.075, 1);
+        book.put(shapes.lump(1.2, v(4)), ...spot, rnd(), rnd() * 6, 1, 0.82 + rnd() * 0.2 + inside * 0.075, 1);
       } else if (is(LOW, 'rock')(i)) {
-        if (rnd() < 0.24) book.put(shapes.stub(v(2)), ...at, rnd(), 0, 1.05);
-        else book.put(shapes.lump(1.2, v(4)), ...at, rnd(), rnd() * 6, 0.92, 0.36 + rnd() * 0.06, 0.92);
+        if (rnd() < 0.24) book.put(shapes.stub(v(2)), ...spot, rnd(), 0, 1.05);
+        else book.put(shapes.lump(1.2, v(4)), ...spot, rnd(), rnd() * 6, 0.92, 0.36 + rnd() * 0.06, 0.92);
       } else if (is(LOW, 'green')(i)) {
-        if (rnd() < 0.12) book.put(shapes.stub(v(2)), ...at, rnd(), 0, 1.05);
-        else book.put(shapes.shrub(v(4)), ...at, rnd(), 0, 1.02 + rnd() * 0.14);
+        if (rnd() < 0.12) book.put(shapes.stub(v(2)), ...spot, rnd(), 0, 1.05);
+        else book.put(shapes.shrub(v(4)), ...spot, rnd(), 0, 1.02 + rnd() * 0.14);
       } else if (isOpen(cells[i])) {
         const across = this.span(level, c, r, 1, 0);
         const down = this.span(level, c, r, 0, 1);

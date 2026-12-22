@@ -43,6 +43,8 @@ export interface Cover {
   lump(b: Build, h: number, v: number): void;
   /** hip-high and straight, `w` long */
   rail(b: Build, w: number, v: number): void;
+  /** hip-high and flat, for low cover that fills an area */
+  deck(b: Build, w: number, d: number, v: number): void;
   /** hip-high and round */
   stub(b: Build, v: number): void;
   plant: Plant;
@@ -103,6 +105,11 @@ function box(b: Build, x: number, z: number, s: number, h: number, wood: string,
     b.block([s * 1.07, h * 0.15, s * 1.07], trim, [0, h * 0.09, 0]).block([s * 1.07, h * 0.15, s * 1.07], trim, [0, h * 0.91, 0]);
     b.block([s * 0.2, h * 0.98, s * 1.06], trim, [0, h * 0.5, 0]);
   }, [0, yaw, 0]);
+}
+
+/** A frame and a sunken field on top of a deck. */
+function inlay(b: Build, w: number, d: number, frame: string, field: string, y = 0.42, o: Opt = {}) {
+  b.block([w - 0.2, 0.04, d - 0.2], frame, [0, y, 0], o).block([w - 0.36, 0.06, d - 0.36], field, [0, y, 0]);
 }
 
 function skull(b: Build, bone: string, eyes: string, g: number) {
@@ -250,6 +257,19 @@ const alley: Maker = (p) => {
         for (let i = 0; i < n; i++) b.block([w / n, 0.22, 0.12], i % 2 ? red : PAPER, [(i + 0.5) * (w / n) - w / 2, 0.4, 0.04]);
       }
     },
+    deck(b, w, d, v) {
+      // raised flower bed
+      hull(b, w, 0.4, d, p.w2 ? teal : red, cream, undefined, 0.1);
+      b.block([w - 0.22, 0.1, d - 0.22], green, [0, 0.4, 0]);
+      const rnd = random(v * 17 + Math.round(w * 9 + d * 4));
+      for (const x of along(w - 0.2, 0.5)) {
+        for (const z of along(d - 0.2, 0.55)) {
+          const at: Vec3 = [x + (rnd() - 0.5) * 0.16, 0.42, z + (rnd() - 0.5) * 0.16];
+          cap(b, 0.17, lighten(green, 0.14), at, { seg: 6 });
+          if (rnd() < 0.7) b.gemstone(0.075, rnd() < 0.5 ? gold : PAPER, [at[0], 0.6, at[2] + 0.03]);
+        }
+      }
+    },
     stub(b, v) {
       if (v % 2) {
         for (const y of [0.13, 0.36]) b.add(new THREE.TorusGeometry(0.25, 0.13, 5, 9), y > 0.2 ? '#3a3050' : INK, [y * 0.1, y, 0], { r: [HALF, 0, 0] });
@@ -325,6 +345,12 @@ const bank: Maker = (p) => {
         for (const y of [0.52, 0.3]) for (const k of [i, i + 1]) limb(b, [posts[k], y, 0], [mid, y - 0.13, 0], 0.06, 0.06, rope);
       }
     },
+    deck(b, w, d) {
+      // podium with a carpet
+      hull(b, w, 0.42, d, marble, gold, undefined, 0.1);
+      inlay(b, w, d, darken(gold, 0.2), p.w2 ? '#1fa88a' : '#e4465a');
+      for (const x of along(w, 0.38)) b.block([0.1, 0.22, 0.05], sand, [x, 0.17, d / 2 - 0.02]);
+    },
     stub(b, v) {
       b.ball(0.31, '#e2b878', [0, 0.24, 0], { s: [1, 0.86, 1], seg: 8 }).cone(0.16, 0.26, '#e2b878', [0, 0.55, 0], { seg: 7 });
       pipe(b, 0.14, 0.14, 0.07, '#e4465a', [0, 0.48, 0]);
@@ -394,6 +420,13 @@ const sewers: Maker = (p) => {
       for (const s of [-1, 1]) b.axle(0.25, 0.13, darken(col, 0.28), [s * (w / 2 - 0.1), 0.24, 0], { seg: 9 });
       if (w > 1) b.axle(0.25, 0.12, darken(col, 0.28), [0, 0.24, 0], { seg: 9 }).cyl(0.05, 0.05, 0.2, deep, [w * 0.24, 0.48, 0], { seg: 5 }).cyl(0.16, 0.16, 0.06, '#f0372e', [w * 0.24, 0.58, 0], { seg: 8 });
     },
+    deck(b, w, d) {
+      // grating with something moving underneath
+      hull(b, w, 0.4, d, stoneD, stoneC, undefined, 0.12);
+      b.block([w - 0.26, 0.03, d - 0.26], slime, [0, 0.405, 0], { g: 0.5 });
+      for (const x of along(w - 0.24, 0.25)) b.block([0.09, 0.07, d - 0.2], deep, [x, 0.42, 0]);
+      b.block([w - 0.2, 0.08, 0.09], deep, [0, 0.425, 0]);
+    },
     stub(b, v) {
       const hat = v % 2 ? '#ff5fa0' : orange;
       pipe(b, 0.1, 0.14, 0.34, '#fff3d6', [0, 0.17, 0]);
@@ -460,6 +493,18 @@ const rooftops: Maker = (p) => {
       for (const x of along(w, 0.75)) b.block([0.09, 0.56, 0.09], slate, [x, 0.28, 0]);
       b.block([w, 0.09, 0.1], cyan, [0, 0.55, 0], { g: 1 }).block([w, 0.09, 0.1], pink, [0, 0.31, 0], { g: 1 });
     },
+    deck(b, w, d) {
+      // solar panels
+      b.block([w - 0.12, 0.16, d - 0.1], slate, [0, 0.08, 0]);
+      const cell = p.w2 ? '#3a2a86' : '#2b3fae';
+      for (const z of along(d, 0.75)) {
+        b.group([0, 0.32, z], () => {
+          b.block([w - 0.02, 0.05, 0.7], pale, [0, 0, 0]).block([w - 0.12, 0.05, 0.6], cell, [0, 0.02, 0]);
+          for (const x of along(w - 0.12, 0.31).slice(1)) b.block([0.035, 0.05, 0.6], cyan, [x - (w - 0.12) / along(w - 0.12, 0.31).length / 2, 0.03, 0]);
+          b.block([w - 0.12, 0.05, 0.035], cyan, [0, 0.03, 0]);
+        }, [0.36, 0, 0]);
+      }
+    },
     stub(b, v) {
       if (v % 2) b.cyl(0.2, 0.24, 0.32, pale, [0, 0.16, 0], { seg: 9 }).cone(0.33, 0.2, violet, [0, 0.42, 0], { seg: 9 });
       else b.box([0.52, 0.4, 0.46], slate, [0, 0.2, 0], { round: 0.07, seg: 1 }).block([0.36, 0.07, 0.06], cyan, [0, 0.26, 0.23], { g: 1 });
@@ -524,6 +569,13 @@ const foundry: Maker = (p) => {
       const n = Math.max(3, Math.round(w / 0.25));
       for (let i = 0; i < n; i++) b.block([w / n, 0.24, 0.26], i % 2 ? INK : amber, [(i + 0.5) * (w / n) - w / 2, 0.32, 0]);
     },
+    deck(b, w, d) {
+      // steel plates, still warm
+      hull(b, w, 0.42, d, coal, metal, undefined, 0.14);
+      inlay(b, w, d, amber, darken(metal, 0.2), 0.42, { g: 1 });
+      const n = Math.max(3, Math.round(w / 0.25));
+      for (let i = 0; i < n; i++) b.block([w / n, 0.16, 0.06], i % 2 ? INK : amber, [(i + 0.5) * (w / n) - w / 2, 0.17, d / 2 - 0.01]);
+    },
     stub(b, v) {
       if (v % 2) b.axle(0.3, 0.2, amber, [0, 0.26, 0], { seg: 10 }).axle(0.13, 0.24, coal, [0, 0.26, 0], { seg: 8 }).block([0.18, 0.7, 0.16], amber, [0, 0.26, 0]).block([0.18, 0.16, 0.7], amber, [0, 0.26, 0]);
       else b.rock(0.34, iron, [0, 0.18, 0], { r: [v, v, 0] }).rock(0.2, p.glow, [0.12, 0.28, 0.14], { r: [v, 1, 0], g: 0.9 });
@@ -578,6 +630,13 @@ const iceLab: Maker = (p) => {
       }
       for (const x of along(w, 0.5)) cap(b, 0.36, snow, [x, 0, 0], { s: [1.05, 1.25, 0.85], seg: 8 });
       knob(b, 0.2, lighten(ice, 0.5), [w * 0.2, 0.38, 0.06]);
+    },
+    deck(b, w, d, v) {
+      // sheet of ice under fresh snow
+      b.block([w - 0.04, 0.34, d - 0.04], ice, [0, 0.17, 0], { g: -1 }).box([w + 0.03, 0.14, d + 0.03], snow, [0, 0.38, 0], { round: 0.06, seg: 1 });
+      const rnd = random(v * 13 + Math.round(w * 9 + d * 4));
+      for (const x of along(w, 0.75)) cap(b, 0.24 + rnd() * 0.08, snow, [x + (rnd() - 0.5) * 0.2, 0.41, (rnd() - 0.5) * (d - 0.5)], { s: [1.2, 0.6, 1] });
+      for (const x of along(w, 0.5)) b.cone(0.05, 0.2, lighten(ice, 0.4), [x, 0.23, d / 2 + 0.01], { seg: 4, r: [Math.PI, 0, 0] });
     },
     stub(b, v) {
       if (v % 2) b.gemstone(0.3, ice, [0, 0.24, 0], { s: [0.8, 1.2, 0.8], r: [0, v, 0.2], g: -1 }).gemstone(0.2, lighten(ice, 0.4), [0.2, 0.15, 0.12], { r: [0, 1, -0.5], g: -1 });
@@ -647,6 +706,12 @@ const skyFort: Maker = (p) => {
       b.block([w - 0.05, 0.34, 0.4], timber, [0, 0.17, 0]).block([w, 0.1, 0.46], gold, [0, 0.38, 0]);
       for (const x of along(w, 0.75)) b.star(0.13, 0.06, 5, 0.05, cream, [x, 0.18, 0.21]);
     },
+    deck(b, w, d, v) {
+      // loading platform
+      b.block([w - 0.06, 0.34, d - 0.06], timber, [0, 0.17, 0]).block([w + 0.02, 0.07, d + 0.02], gold, [0, 0.35, 0]);
+      along(d, 0.25).forEach((z, i) => b.block([w - 0.04, 0.08, 0.23], i % 2 ? deck : lighten(deck, 0.14), [0, 0.4, z]));
+      if (v % 2 && w > 1 && d > 1) for (const y of [0, 0.08]) b.ring(0.22 - y * 0.4, 0.05, cream, [w * 0.2, 0.49 + y, -d * 0.14], { r: [HALF, 0, 0], seg: 10 });
+    },
     stub(b, v) {
       if (v % 2) for (let i = 0; i < 3; i++) b.add(new THREE.TorusGeometry(0.25 - i * 0.03, 0.08, 4, 8), i % 2 ? '#d9b27a' : '#f0d49a', [0, 0.08 + i * 0.13, 0], { r: [HALF, 0, 0] });
       else for (const [x, y, z] of [[-0.16, 0.16, 0.08], [0.18, 0.16, 0.08], [0, 0.16, -0.2], [0.01, 0.42, 0]]) knob(b, 0.18, y > 0.3 ? '#4a4568' : '#3a3550', [x, y, z], { g: -1, seg: 7 });
@@ -707,6 +772,12 @@ const desert: Maker = (p) => {
       }
       along(w, 0.38).forEach((x, i) => b.block([0.35, 0.34 + ((i + v) % 2) * 0.12, 0.42], i % 2 ? tan : sandC, [x, 0.17 + ((i + v) % 2) * 0.06, 0]));
     },
+    deck(b, w, d) {
+      // foot of a monument nobody finished
+      b.block([w - 0.03, 0.26, d - 0.03], tan, [0, 0.13, 0]).block([w - 0.24, 0.2, d - 0.24], sandC, [0, 0.34, 0]);
+      if (w > 1 && d > 1) b.block([w - 0.62, 0.04, d - 0.62], paint, [0, 0.45, 0]).block([w - 0.78, 0.05, d - 0.78], gold, [0, 0.45, 0], { g: -1 });
+      for (const x of along(w, 0.38)) b.block([0.2, 0.09, 0.05], clay, [x, 0.14, d / 2 - 0.03]);
+    },
     stub(b, v) {
       if (v % 2) {
         b.lathe([[0.02, 0.5], [0.13, 0.52], [0.09, 0.42], [0.25, 0.26], [0.19, 0.04]], clay, [0, 0, 0], { seg: 8 });
@@ -762,6 +833,12 @@ const station: Maker = (p) => {
       for (const s of [-1, 1]) b.block([0.16, 0.6, 0.26], white, [s * (w / 2 - 0.1), 0.3, 0]).block([0.18, 0.1, 0.28], violet, [s * (w / 2 - 0.1), 0.6, 0]);
       const lit = v % 2 ? pink : cyan;
       for (const y of [0.46, 0.28, 0.12]) b.block([w - 0.3, 0.07, 0.07], lit, [0, y, 0], { g: 1 });
+    },
+    deck(b, w, d, v) {
+      // landing pad for small things
+      hull(b, w, 0.42, d, white, violet, undefined, 0.12);
+      inlay(b, w, d, v % 2 ? pink : cyan, slate, 0.42, { g: 1 });
+      if (w > 1 && d > 1) b.cyl(0.24, 0.24, 0.05, accent, [0, 0.46, 0], { seg: 10 });
     },
     stub(b, v) {
       if (v % 2) b.cyl(0.2, 0.3, 0.2, slate, [0, 0.1, 0], { seg: 8 }).ball(0.22, p.glow, [0, 0.34, 0], { seg: 8, g: 0.9 }).cyl(0.29, 0.29, 0.06, white, [0, 0.34, 0], { r: [0.3, 0, 0.2], seg: 10 });
@@ -820,6 +897,13 @@ const doomsday: Maker = (p) => {
         b.cone(0.075, 0.32, bone, [x + 0.09, 0.45, 0.04], { r: [0, 0, -0.38], seg: 5 });
       }
     },
+    deck(b, w, d) {
+      // altar
+      hull(b, w, 0.42, d, black, dark, undefined, 0.14);
+      inlay(b, w, d, gold, black);
+      if (w > 1 && d > 1) b.star(0.26, 0.12, 5, 0.04, hot, [0, 0.46, 0], { r: [-HALF, 0, 0], g: 1 });
+      for (const x of [-1, 1]) for (const z of [-1, 1]) b.cone(0.075, 0.26, bone, [x * (w / 2 - 0.09), 0.53, z * (d / 2 - 0.09)], { seg: 5 });
+    },
     stub(b, v) {
       if (v % 2) skull(b, bone, hot, 1);
       else b.cyl(0.13, 0.22, 0.32, black, [0, 0.16, 0], { seg: 7 }).cone(0.17, 0.36, hot, [0, 0.46, 0], { seg: 7, g: 1 });
@@ -854,6 +938,7 @@ export interface Shapes {
   hedge(w: number, d: number, h: number, v: number): THREE.BufferGeometry;
   tree(v: number): THREE.BufferGeometry;
   rail(w: number, v: number): THREE.BufferGeometry;
+  deck(w: number, d: number, v: number): THREE.BufferGeometry;
   stub(v: number): THREE.BufferGeometry;
   shrub(v: number): THREE.BufferGeometry;
   plank(along: boolean): THREE.BufferGeometry;
@@ -880,6 +965,7 @@ export function shapesOf(cover: Cover, grade: (geo: THREE.BufferGeometry) => voi
       hedge: (w, d, h, v) => once(`h${w}:${d}:${h}:${v}`, (b) => hedge(b, cover.plant, w, d, h, v)),
       tree: (v) => once(`t${v}`, (b) => tree(b, cover.plant, v)),
       rail: (w, v) => once(`r${w}:${v}`, (b) => cover.rail(b, w, v)),
+      deck: (w, d, v) => once(`d${w}:${d}:${v}`, (b) => cover.deck(b, w, d, v)),
       stub: (v) => once(`s${v}`, (b) => cover.stub(b, v)),
       shrub: (v) => once(`g${v}`, (b) => shrub(b, cover.plant, v)),
       plank: (up) => once(`p${up}`, (b) => {
